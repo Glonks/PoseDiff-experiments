@@ -1,6 +1,26 @@
-from pathlib import Path
-from typing import Literal, Optional
+from enum import Enum
+from typing import Optional
 from dataclasses import dataclass, field
+from hydra.core.config_store import ConfigStore
+
+# Typed schema for the Hydra configs in configs/: the YAML files only set values, and a missing or
+# misspelled key, or a value of the wrong type, fails when the config is composed
+
+
+class Pooling(str, Enum):
+    gap       = 'gap'        # global average pooling (the paper)
+    flatten   = 'flatten'    # keep the grid, reduce channels, flatten
+    attention = 'attention'  # one learned query per keypoint over grid tokens with a 2D position encoding
+
+
+class HeadKind(str, Enum):
+    diffusion  = 'diffusion'
+    regression = 'regression'
+
+
+class TargetNorm(str, Enum):
+    isotropic = 'isotropic'  # per-axis mean and one shared std, so metres weigh the same on every axis
+    axis      = 'axis'       # per-axis std, which re-weights the loss per axis
 
 
 KEYPOINT_NAMES = [
@@ -25,46 +45,41 @@ TEST_SETS = [
 
 @dataclass
 class DataConfig:
-    root:             str                          = '~/data/dream'
-    train_set:        str                          = 'synthetic/panda_synth_train_dr'
-    test_sets:        list[str]                    = field(default_factory=lambda: list(TEST_SETS))
+    root:             str           = '~/data/dream'
+    train_set:        str           = 'synthetic/panda_synth_train_dr'
+    test_sets:        list[str]     = field(default_factory=lambda: list(TEST_SETS))
     # synthetic DR frames are independent renders, so a random hold-out is a valid validation set
-    val_fraction:     float                        = 0.02
-    image_height:     int                          = 240
-    image_width:      int                          = 320
-    color_jitter:     float                        = 0.2
-    # isotropic: per-axis mean and one shared std, so metres weigh the same on every axis in the loss
-    # axis: per-axis std, which re-weights the loss per axis
-    target_norm:      Literal['isotropic', 'axis'] = 'isotropic'
-    num_workers:      int                          = 10
-    max_train_frames: Optional[int]                = None
+    val_fraction:     float         = 0.02
+    image_height:     int           = 240
+    image_width:      int           = 320
+    color_jitter:     float         = 0.2
+    target_norm:      TargetNorm    = TargetNorm.isotropic
+    num_workers:      int           = 10
+    max_train_frames: Optional[int] = None
 
 
 @dataclass
 class EncoderConfig:
-    backbone:         str                                    = 'resnet50'
-    pretrained:       bool                                   = True
-    freeze:           bool                                   = True
-    # gap: global average pooling (the paper)
-    # flatten: keep the grid, reduce channels, flatten
-    # attention: one learned query per keypoint over grid tokens with a 2D position encoding
-    pooling:          Literal['gap', 'flatten', 'attention'] = 'gap'
-    flatten_channels: int                                    = 64
-    attention_dim:    int                                    = 256
-    num_heads:        int                                    = 8
+    backbone:         str     = 'resnet50'
+    pretrained:       bool    = True
+    freeze:           bool    = True
+    pooling:          Pooling = Pooling.gap
+    flatten_channels: int     = 64
+    attention_dim:    int     = 256
+    num_heads:        int     = 8
 
 
 @dataclass
 class HeadConfig:
-    kind:          Literal['diffusion', 'regression'] = 'diffusion'
-    condition_dim: int                                = 512
-    timestep_dim:  int                                = 128
-    hidden_dims:   list[int]                          = field(default_factory=lambda: [128, 256, 512])
-    num_timesteps: int                                = 100
+    kind:          HeadKind        = HeadKind.diffusion
+    condition_dim: int             = 512
+    timestep_dim:  int             = 128
+    hidden_dims:   list[int]       = field(default_factory=lambda: [128, 256, 512])
+    num_timesteps: int             = 100
     # targets are standardized, so this is in units of std
-    clip_x0:       Optional[float]                    = 5.0
+    clip_x0:       Optional[float] = 5.0
     # noisy copies per image per step, cheap because the head is tiny next to the backbone
-    noise_samples: int                                = 4
+    noise_samples: int             = 4
 
 
 @dataclass
@@ -95,33 +110,8 @@ class Config:
     def num_keypoints(self) -> int:
         return len(self.keypoint_names)
 
-    @property
-    def run_dir(self) -> Path:
-        return Path(self.out_dir).expanduser() / self.name
 
+def register_configs():
+    config_store = ConfigStore.instance()
 
-def _experiment(name: str, pooling: str, freeze: bool, kind: str) -> tuple[str, Config]:
-    description = (
-        f'{"frozen" if freeze else "fine-tuned"} ResNet-50, '
-        f'{pooling} pooling, {kind} head'
-    )
-
-    config = Config(
-        name=name,
-        encoder=EncoderConfig(pooling=pooling, freeze=freeze),  # type: ignore
-        head=HeadConfig(kind=kind)  # type: ignore
-    )
-
-    return description, config
-
-
-# every experiment changes one factor on the same ResNet-50 feature map
-EXPERIMENTS = {
-    'gap_frozen_diff':       _experiment('gap_frozen_diff', 'gap', True, 'diffusion'),  # the paper
-    'gap_ft_diff':           _experiment('gap_ft_diff', 'gap', False, 'diffusion'),
-    'attention_frozen_diff': _experiment('attention_frozen_diff', 'attention', True, 'diffusion'),
-    'attention_ft_diff':     _experiment('attention_ft_diff', 'attention', False, 'diffusion'),
-    'flatten_ft_diff':       _experiment('flatten_ft_diff', 'flatten', False, 'diffusion'),
-    'gap_ft_reg':            _experiment('gap_ft_reg', 'gap', False, 'regression'),
-    'attention_ft_reg':      _experiment('attention_ft_reg', 'attention', False, 'regression'),
-}
+    config_store.store(name='schema', node=Config)

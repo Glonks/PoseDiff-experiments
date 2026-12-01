@@ -1,0 +1,22 @@
+# Compose with: python -m posediff.train experiment=<name> [overrides]
+# Sweep seeds:  python -m posediff.train -m experiment=<name> train.seed=0,1,2
+defaults:
+  - schema
+  - encoder: gap
+  - head: diffusion
+  - _self_
+  - experiment: null
+  # print() is the log; Hydra's own <job>.log would collide with the queue's train.log
+  - override hydra/job_logging: disabled
+
+name: debug
+out_dir: runs
+
+hydra:
+  run:
+    dir: ${out_dir}/${name}
+  sweep:
+    dir: ${out_dir}
+    subdir: ${name}_seed${train.seed}
+  job:
+    chdir: false

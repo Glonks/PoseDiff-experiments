@@ -1,0 +1,10 @@
+# @package _global_
+# Frozen backbone, per-keypoint attention pooling, DDPM head
+defaults:
+  - override /encoder: attention
+  - override /head: diffusion
+
+name: attention_frozen_diff
+
+encoder:
+  freeze: true

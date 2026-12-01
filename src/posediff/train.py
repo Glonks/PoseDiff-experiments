@@ -1,17 +1,19 @@
 import json
 import math
 import time
-import tyro
+import hydra
 import torch
 import numpy as np
 
 from pathlib import Path
+from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import DataLoader
+from hydra.core.hydra_config import HydraConfig
 
 from .models import PoseDiff
 from .metrics import evaluate
 from .evaluate import run_inference
-from .config import EXPERIMENTS, Config
+from .config import Config, register_configs
 from .datasets import DreamDataset, split_indices, compute_target_statistics
 
 
@@ -103,7 +105,7 @@ def eval_one_epoch(model: PoseDiff, dataset: DreamDataset, config: Config) -> di
     return evaluate(prediction[:, 0], ground_truth, dataset.intrinsics.numpy().astype(np.float64))
 
 
-def main(config: Config):
+def main(config: Config, run_dir: Path):
     print(config)
 
     torch.manual_seed(config.train.seed)
@@ -115,9 +117,7 @@ def main(config: Config):
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-    run_dir = config.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / 'config.txt').write_text(str(config))
 
     # data
     train_directory = Path(config.data.root).expanduser() / config.data.train_set
@@ -213,7 +213,16 @@ def main(config: Config):
     print('Done')
 
 
-if __name__ == '__main__':
-    config = tyro.extras.overridable_config_cli(EXPERIMENTS)
+register_configs()
 
-    main(config)
+
+# the resolved config is saved by Hydra in <run_dir>/.hydra/config.yaml
+@hydra.main(version_base='1.3', config_path='../../configs', config_name='train')
+def hydra_main(dict_config: DictConfig):
+    config: Config = OmegaConf.to_object(dict_config)  # type: ignore
+
+    main(config, Path(HydraConfig.get().runtime.output_dir))
+
+
+if __name__ == '__main__':
+    hydra_main()

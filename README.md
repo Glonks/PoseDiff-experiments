@@ -33,8 +33,7 @@ What is measured:
 | Best-fit ray scale `scale*`, `ADD@scale*` | The perspective size/distance ambiguity: a skeleton right in the image but at the wrong distance. |
 | Bone-length error | Whether predictions respect the fixed morphology. |
 
-Experiments (`EXPERIMENTS` in `src/posediff/config.py`) vary one factor at a time on the same ResNet-50
-feature map:
+Experiments (`configs/experiment/`) vary one factor at a time on the same ResNet-50 feature map:
 
 | Experiment | Pooling | Backbone | Head |
 |---|---|---|---|
@@ -50,8 +49,13 @@ Results: see [docs/results.md](docs/results.md).
 ## Layout
 
 ```
+configs/
+  train.yaml                         Hydra entry config (defaults list, run directories)
+  encoder/{gap,flatten,attention}.yaml
+  head/{diffusion,regression}.yaml
+  experiment/*.yaml                  one file per experiment in the table above
 src/posediff/
-  config.py                          typed dataclass configs and the experiment presets
+  config.py                          typed schema for the YAML configs (Hydra structured configs)
   datasets/dream_dataset.py          DREAM loader (NDDS format), cached index, letterboxing with exact intrinsics
   models/pose_diff.py                the model, with a diffusion or a regression head
   models/components/image_encoder.py ResNet trunk with gap / flatten / attention pooling
@@ -59,20 +63,23 @@ src/posediff/
   metrics.py                         ADD, AUC, ray decomposition, scale ambiguity, PnP floor
   train.py, evaluate.py
 scripts/                             download, geometry floor, experiment queue, summary table
-tests/                               diffusion math, metrics, model shapes
+tests/                               diffusion math, metrics, model shapes, config composition
 ```
 
-Code style follows `../agents/coding_style.md`.
+Code style follows `../agents/coding_style.md`. Training is configured with Hydra; the small standalone
+tools (`evaluate.py`, `scripts/*.py`) take `tyro` flags.
 
 ## Usage
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
-scripts/download_dream.sh ~/data/dream                    # Panda subsets, ~11 GB (needs gdown)
+scripts/download_dream.sh ~/data/dream                        # Panda subsets, ~11 GB (needs gdown)
 pytest
 python scripts/geometry_floor.py
-python -m posediff.train gap_frozen_diff                  # any preset; override fields, e.g. --train.num-epochs 4
+python -m posediff.train experiment=gap_frozen_diff           # runs/gap_frozen_diff, config in .hydra/
+python -m posediff.train experiment=attention_ft_diff train.num_epochs=4 encoder.attention_dim=128
+python -m posediff.train -m experiment=attention_ft_diff train.seed=1,2   # runs/attention_ft_diff_seed{1,2}
 python -m posediff.evaluate --checkpoint runs/gap_frozen_diff/last.pt
 python scripts/summarize.py
-scripts/run_queue.sh gap_frozen_diff gap_ft_diff ...      # train + evaluate several presets in sequence
+scripts/run_queue.sh gap_frozen_diff gap_ft_diff ...          # train + evaluate several experiments in sequence
 ```

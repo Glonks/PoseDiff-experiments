@@ -1,0 +1,10 @@
+# @package _global_
+# The paper's setup: frozen ImageNet ResNet-50, global average pooling, DDPM head
+defaults:
+  - override /encoder: gap
+  - override /head: diffusion
+
+name: gap_frozen_diff
+
+encoder:
+  freeze: true

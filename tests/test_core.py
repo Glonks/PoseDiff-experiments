@@ -2,9 +2,13 @@ import torch
 import pytest
 import numpy as np
 
+from pathlib import Path
+from omegaconf import OmegaConf
+from hydra import compose, initialize_config_dir
+
 from posediff.models import PoseDiff
 from posediff.models.components import DDPM
-from posediff.config import Config, EncoderConfig, HeadConfig, DataConfig
+from posediff.config import Config, EncoderConfig, HeadConfig, DataConfig, register_configs
 from posediff.metrics import (
     project,
     evaluate,
@@ -15,6 +19,11 @@ from posediff.metrics import (
     optimal_ray_scale
 )
 
+
+CONFIG_DIR = Path(__file__).resolve().parents[1] / 'configs'
+EXPERIMENT_NAMES = sorted(path.stem for path in (CONFIG_DIR / 'experiment').glob('*.yaml'))
+
+register_configs()
 
 INTRINSICS = np.array([
     [300.0, 0.0, 160.0],
@@ -107,3 +116,24 @@ def test_model_shapes(pooling: str, kind: str):
     prediction = model.predict(model.features(image), num_samples=3)
 
     assert prediction.shape == (2, 3, 7, 3)
+
+
+@pytest.mark.parametrize('experiment', EXPERIMENT_NAMES)
+def test_experiment_configs_compose(experiment: str):
+    with initialize_config_dir(version_base='1.3', config_dir=str(CONFIG_DIR)):
+        dict_config = compose('train', overrides=[f'experiment={experiment}'])
+
+    config = OmegaConf.to_object(dict_config)
+
+    assert isinstance(config, Config)
+    assert config.name == experiment
+    assert config.encoder.pooling.value == experiment.split('_')[0]
+    assert config.encoder.freeze == ('_frozen_' in experiment)
+    assert config.head.kind.value == ('regression' if experiment.endswith('_reg') else 'diffusion')
+
+
+@pytest.mark.parametrize('override', ['encoder.pooling=atention', 'encoder.poolng=gap', 'train.num_epochs=many'])
+def test_invalid_config_is_rejected(override: str):
+    with initialize_config_dir(version_base='1.3', config_dir=str(CONFIG_DIR)):
+        with pytest.raises(Exception):
+            OmegaConf.to_object(compose('train', overrides=[override]))

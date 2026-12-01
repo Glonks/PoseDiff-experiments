@@ -1,0 +1,10 @@
+# @package _global_
+# Fine-tuned backbone, no pooling (flattened grid), DDPM head
+defaults:
+  - override /encoder: flatten
+  - override /head: diffusion
+
+name: flatten_ft_diff
+
+encoder:
+  freeze: false
