@@ -38,6 +38,7 @@ COLUMNS = [
 @dataclass
 class Config:
     runs_dir: str = 'runs'
+    eval_dir: str = 'eval'  # or eval_canonical, see evaluate.py --canonical-camera
     floor:    str = 'runs/geometry_floor.json'
     output:   str = 'runs/summary.md'
 
@@ -95,7 +96,7 @@ def main(config: Config):
     floor = json.loads(Path(config.floor).read_text()) if Path(config.floor).exists() else {}
 
     rows = []
-    for results_path in sorted(Path(config.runs_dir).glob('*/eval/*.npz')):
+    for results_path in sorted(Path(config.runs_dir).glob(f'*/{config.eval_dir}/*.npz')):
         run_name = results_path.parent.parent.name
         set_name = results_path.stem.replace('__', '/')
 

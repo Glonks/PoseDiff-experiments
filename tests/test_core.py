@@ -1,12 +1,15 @@
+import json
 import torch
 import pytest
 import numpy as np
 
+from PIL import Image
 from pathlib import Path
 from omegaconf import OmegaConf
 from hydra import compose, initialize_config_dir
 
 from posediff.models import PoseDiff
+from posediff.datasets import DreamDataset
 from posediff.models.components import DDPM
 from posediff.config import Config, EncoderConfig, HeadConfig, DataConfig, register_configs
 from posediff.metrics import (
@@ -137,3 +140,79 @@ def test_invalid_config_is_rejected(override: str):
     with initialize_config_dir(version_base='1.3', config_dir=str(CONFIG_DIR)):
         with pytest.raises(Exception):
             OmegaConf.to_object(compose('train', overrides=[override]))
+
+
+def write_fake_capture(directory: Path, raw_intrinsics: np.ndarray, keypoints: np.ndarray):
+    """A one-frame NDDS capture with a 640 x 480 camera"""
+    camera_settings = {
+        'camera_settings': [{
+            'intrinsic_settings': {
+                'fx': raw_intrinsics[0, 0],
+                'fy': raw_intrinsics[1, 1],
+                'cx': raw_intrinsics[0, 2],
+                'cy': raw_intrinsics[1, 2],
+            },
+            'captured_image_size': {'width': 640, 'height': 480},
+        }],
+    }
+    annotation = {
+        'objects': [{
+            'keypoints': [
+                {
+                    'name':               f'keypoint_{index}',
+                    'location':           location.tolist(),
+                    'projected_location': projection.tolist(),
+                }
+                for index, (location, projection)
+                in enumerate(zip(keypoints, project(keypoints, raw_intrinsics)))
+            ],
+        }],
+    }
+
+    (directory / '_camera_settings.json').write_text(json.dumps(camera_settings))
+    (directory / '000000.json').write_text(json.dumps(annotation))
+    Image.new('RGB', (640, 480), (255, 255, 255)).save(directory / '000000.rgb.png')
+
+
+@pytest.mark.parametrize('target_focal', [None, 160.0, 400.0])
+def test_resampling_keeps_projections_consistent(tmp_path: Path, target_focal: float | None):
+    raw_intrinsics = np.array([
+        [615.5, 0.0, 328.3],
+        [0.0, 615.2, 251.8],
+        [0.0, 0.0, 1.0],
+    ])
+    keypoints = random_skeletons(num_frames=1)[0]
+    write_fake_capture(tmp_path, raw_intrinsics, keypoints)
+
+    target_intrinsics = (
+        None
+        if target_focal is None
+        else np.array([
+            [target_focal, 0.0, 160.0],
+            [0.0, target_focal, 120.0],
+            [0.0, 0.0, 1.0],
+        ])
+    )
+    dataset = DreamDataset(
+        tmp_path,
+        [f'keypoint_{index}' for index in range(7)],
+        (240, 320),
+        target_intrinsics=target_intrinsics
+    )
+    sample = dataset[0]
+
+    # projections stay consistent with the intrinsics of the network input
+    np.testing.assert_allclose(
+        sample['projections'].numpy(),
+        project(keypoints, sample['intrinsics'].numpy().astype(np.float64)),
+        atol=1e-3
+    )
+    assert sample['image'].shape == (3, 240, 320)
+
+    if target_intrinsics is not None:
+        # within half a pixel of the requested camera (offsets are rounded to whole pixels)
+        np.testing.assert_allclose(sample['intrinsics'].numpy(), target_intrinsics, atol=0.5)
+
+        # a shorter focal shrinks the white image inside a black border, a longer one fills the input
+        white_fraction = (sample['image'][0] > 0).float().mean().item()
+        assert white_fraction < 0.5 if target_focal == 160.0 else white_fraction == 1.0

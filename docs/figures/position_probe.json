@@ -1,0 +1,182 @@
+{
+ "gap_frozen_diff": {
+  "probe": {
+   "trunk_gap": {
+    "pixel_error_px": 67.2789289539587,
+    "depth_error_mm": 148.78951002512866
+   },
+   "condition": {
+    "pixel_error_px": 61.65637109324225,
+    "depth_error_mm": 134.00759589819396
+   },
+   "mean_baseline_px": 69.84249114990234
+  },
+  "shift": {
+   "shifts_px": [
+    -48,
+    -32,
+    -16,
+    0,
+    16,
+    32,
+    48
+   ],
+   "predicted_moves_px": [
+    -3.532189970268119,
+    -2.064162874525164,
+    -1.425523001110198,
+    0.0,
+    0.593610401915748,
+    1.74789358007879,
+    2.5642547679220757
+   ],
+   "slope": 0.06234951010447422
+  },
+  "saliency_concentration": 1.8986585001527785,
+  "saliency_finite": true
+ },
+ "gap_ft_diff": {
+  "probe": {
+   "trunk_gap": {
+    "pixel_error_px": 25.23343976617553,
+    "depth_error_mm": 34.9742888937239
+   },
+   "condition": {
+    "pixel_error_px": 25.437872428949806,
+    "depth_error_mm": 39.495860697651466
+   },
+   "mean_baseline_px": 69.84249114990234
+  },
+  "shift": {
+   "shifts_px": [
+    -48,
+    -32,
+    -16,
+    0,
+    16,
+    32,
+    48
+   ],
+   "predicted_moves_px": [
+    -40.41448769365451,
+    -27.46822776139116,
+    -13.55051314770321,
+    0.0,
+    13.422934677080649,
+    27.662523353129373,
+    41.09883516638478
+   ],
+   "slope": 0.8521761576650512
+  },
+  "saliency_concentration": 5.646316797534562,
+  "saliency_finite": true
+ },
+ "attention_frozen_diff": {
+  "probe": {
+   "trunk_gap": {
+    "pixel_error_px": 67.2789289539587,
+    "depth_error_mm": 148.78951002512866
+   },
+   "condition": {
+    "pixel_error_px": 37.50429059534863,
+    "depth_error_mm": 102.40401381768235
+   },
+   "mean_baseline_px": 69.84249114990234
+  },
+  "shift": {
+   "shifts_px": [
+    -48,
+    -32,
+    -16,
+    0,
+    16,
+    32,
+    48
+   ],
+   "predicted_moves_px": [
+    -41.23382594006778,
+    -26.672376138117894,
+    -12.943327501336055,
+    0.0,
+    13.285289773350211,
+    26.919031738580486,
+    40.441372010042905
+   ],
+   "slope": 0.8447255064250339
+  },
+  "saliency_concentration": 3.4904038243285247,
+  "saliency_finite": true
+ },
+ "attention_ft_diff": {
+  "probe": {
+   "trunk_gap": {
+    "pixel_error_px": 25.868848164731478,
+    "depth_error_mm": 39.333047802131
+   },
+   "condition": {
+    "pixel_error_px": 26.306781907934173,
+    "depth_error_mm": 30.334196829506794
+   },
+   "mean_baseline_px": 69.84249114990234
+  },
+  "shift": {
+   "shifts_px": [
+    -48,
+    -32,
+    -16,
+    0,
+    16,
+    32,
+    48
+   ],
+   "predicted_moves_px": [
+    -37.858988910350874,
+    -26.610672187300025,
+    -13.044086724455209,
+    0.0,
+    13.354706651162836,
+    27.136554672565026,
+    37.82208390436999
+   ],
+   "slope": 0.8056617534364083
+  },
+  "saliency_concentration": 5.745550213314116,
+  "saliency_finite": true
+ },
+ "flatten_ft_diff": {
+  "probe": {
+   "trunk_gap": {
+    "pixel_error_px": 40.86954145891742,
+    "depth_error_mm": 41.15813933894518
+   },
+   "condition": {
+    "pixel_error_px": 25.73774713646308,
+    "depth_error_mm": 44.63210047278302
+   },
+   "mean_baseline_px": 69.84249114990234
+  },
+  "shift": {
+   "shifts_px": [
+    -48,
+    -32,
+    -16,
+    0,
+    16,
+    32,
+    48
+   ],
+   "predicted_moves_px": [
+    -44.06278904389864,
+    -29.903399780905474,
+    -14.786077164238282,
+    0.0,
+    15.0018408117007,
+    30.063314791425995,
+    44.85094329137638
+   ],
+   "slope": 0.9296038931393462
+  },
+  "saliency_concentration": 6.073517028044417,
+  "saliency_finite": true
+ }
+}

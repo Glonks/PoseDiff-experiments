@@ -32,6 +32,8 @@ What is measured:
 | `depth_excess` | Model depth/lateral ratio divided by the geometric floor. Near 1: depth is as good as 2D accuracy allows. Well above 1: the model is not using shape and scale cues. |
 | Best-fit ray scale `scale*`, `ADD@scale*` | The perspective size/distance ambiguity: a skeleton right in the image but at the wrong distance. |
 | Bone-length error | Whether predictions respect the fixed morphology. |
+| `evaluate.py --canonical-camera` | Resamples test images into the training camera: separates a focal-length mismatch from a real depth failure. |
+| `scripts/probe_position.py` | Whether pooled features know where the robot is: image-shift test, linear probe of 2D position, saliency through the sampler. |
 
 Experiments (`configs/experiment/`) vary one factor at a time on the same ResNet-50 feature map:
 
@@ -80,6 +82,8 @@ python -m posediff.train experiment=gap_frozen_diff           # runs/gap_frozen_
 python -m posediff.train experiment=attention_ft_diff train.num_epochs=4 encoder.attention_dim=128
 python -m posediff.train -m experiment=attention_ft_diff train.seed=1,2   # runs/attention_ft_diff_seed{1,2}
 python -m posediff.evaluate --checkpoint runs/gap_frozen_diff/last.pt
-python scripts/summarize.py
+python -m posediff.evaluate --checkpoint runs/gap_ft_diff/last.pt --canonical-camera   # -> runs/<run>/eval_canonical
+python scripts/summarize.py [--eval-dir eval_canonical]
+python scripts/probe_position.py                               # -> docs/figures/
 scripts/run_queue.sh gap_frozen_diff gap_ft_diff ...          # train + evaluate several experiments in sequence
 ```

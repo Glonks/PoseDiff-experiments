@@ -15,11 +15,14 @@ from .datasets import DreamDataset
 
 @dataclass
 class Config:
-    checkpoint:  str
-    test_sets:   Optional[list[str]] = None  # defaults to the test sets the model was configured with
-    num_samples: int                 = 1
-    batch_size:  int                 = 128
-    max_frames:  Optional[int]       = 6000  # evenly spaced subsample of larger sets
+    checkpoint:       str
+    test_sets:        Optional[list[str]] = None  # defaults to the test sets the model was configured with
+    num_samples:      int                 = 1
+    batch_size:       int                 = 128
+    max_frames:       Optional[int]       = 6000  # evenly spaced subsample of larger sets
+    # resample every test image into the training camera (focal length and principal point),
+    # which removes the apparent-size-to-distance mismatch between cameras
+    canonical_camera: bool                = False
 
 
 @torch.no_grad()
@@ -96,18 +99,32 @@ def main(config: Config):
     model = PoseDiff.from_checkpoint(config.checkpoint, device).to(memory_format=torch.channels_last)
     model_config = model.config
 
-    output_dir = Path(config.checkpoint).parent / 'eval'
+    output_dir = Path(config.checkpoint).parent / ('eval_canonical' if config.canonical_camera else 'eval')
     output_dir.mkdir(exist_ok=True)
 
     data_root = Path(model_config.data.root).expanduser()
     image_size = (model_config.data.image_height, model_config.data.image_width)
+
+    target_intrinsics = (
+        DreamDataset(data_root / model_config.data.train_set, model_config.keypoint_names, image_size)
+        .intrinsics
+        .numpy()
+        .astype(np.float64)
+        if config.canonical_camera
+        else None
+    )
 
     for set_name in config.test_sets or model_config.data.test_sets:
         if not (data_root / set_name).exists():
             print(f'Skipping {set_name}: not found under {data_root}')
             continue
 
-        dataset = DreamDataset(data_root / set_name, model_config.keypoint_names, image_size)
+        dataset = DreamDataset(
+            data_root / set_name,
+            model_config.keypoint_names,
+            image_size,
+            target_intrinsics=target_intrinsics
+        )
         if config.max_frames and len(dataset) > config.max_frames:
             dataset.frame_indices = (
                 np.linspace(0, len(dataset) - 1, config.max_frames)

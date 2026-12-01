@@ -72,7 +72,7 @@ class DDPM(nn.Module):
 
         return x0
 
-    @torch.no_grad()
+    # no torch.no_grad here: inference wraps it, saliency maps backpropagate through the sampler
     def sample(
         self,
         noise_predictor: NoisePredictor,

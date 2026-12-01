@@ -103,7 +103,6 @@ class PoseDiff(nn.Module):
 
         return F.mse_loss(predicted_noise, noise)
 
-    @torch.no_grad()
     def predict(
         self,
         features: torch.Tensor,

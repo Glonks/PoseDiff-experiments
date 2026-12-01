@@ -92,8 +92,8 @@ class ImageEncoder(nn.Module):
         return self
 
     def forward(self, image: torch.Tensor) -> torch.Tensor:
-        with torch.set_grad_enabled(torch.is_grad_enabled() and not self.freeze):
-            feature_map = self.trunk(image)  # batch_size, num_channels, grid_height, grid_width
+        # a frozen trunk records no graph unless the image itself requires grad (saliency maps)
+        feature_map = self.trunk(image)  # batch_size, num_channels, grid_height, grid_width
 
         if self.pooling == 'gap':
             return feature_map.mean(dim=(2, 3))  # batch_size, num_channels
@@ -104,6 +104,28 @@ class ImageEncoder(nn.Module):
                 .flatten(1)  # batch_size, flatten_channels * grid_height * grid_width
             )
 
+        queries, attended, _ = self._attend(feature_map, need_weights=False)
+
+        return (
+            self.norm(attended + queries)
+            .flatten(1)  # batch_size, num_keypoints * attention_dim
+        )
+
+    def attention_maps(self, image: torch.Tensor) -> torch.Tensor:
+        """Where each keypoint query looks, averaged over heads"""
+        if self.pooling != 'attention':
+            raise ValueError(f'{self.pooling} pooling has no attention maps')
+
+        feature_map = self.trunk(image)
+        _, _, weights = self._attend(feature_map, need_weights=True)
+
+        return weights.unflatten(-1, feature_map.shape[2:])  # batch_size, num_keypoints, grid_height, grid_width
+
+    def _attend(
+        self,
+        feature_map: torch.Tensor,
+        need_weights: bool
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         tokens = (
             feature_map
             .flatten(2)
@@ -114,12 +136,9 @@ class ImageEncoder(nn.Module):
         queries = (
             self.keypoint_queries
             .unsqueeze(0)
-            .expand(image.shape[0], -1, -1)  # batch_size, num_keypoints, attention_dim
+            .expand(feature_map.shape[0], -1, -1)  # batch_size, num_keypoints, attention_dim
         )
 
-        attended, _ = self.cross_attention(queries, tokens, tokens, need_weights=False)
+        attended, weights = self.cross_attention(queries, tokens, tokens, need_weights=need_weights)
 
-        return (
-            self.norm(attended + queries)
-            .flatten(1)  # batch_size, num_keypoints * attention_dim
-        )
+        return queries, attended, weights

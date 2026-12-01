@@ -1,6 +1,7 @@
 import json
 import torch
 import numpy as np
+import torch.nn.functional as F
 import torchvision.transforms.v2.functional as TF
 
 from PIL import Image
@@ -34,7 +35,8 @@ class DreamDataset(Dataset):
         keypoint_names: list[str],
         image_size: tuple[int, int] = (240, 320),
         color_jitter: float = 0.0,
-        frame_indices: Optional[np.ndarray] = None
+        frame_indices: Optional[np.ndarray] = None,
+        target_intrinsics: Optional[np.ndarray] = None
     ):
         super().__init__()
 
@@ -50,7 +52,7 @@ class DreamDataset(Dataset):
             else frame_indices
         )
 
-        self._setup_letterbox()
+        self._setup_resampling(target_intrinsics)
 
         self.color_jitter = (
             v2.ColorJitter(color_jitter, color_jitter, color_jitter, color_jitter / 4)
@@ -58,20 +60,38 @@ class DreamDataset(Dataset):
             else None
         )
 
-    def _setup_letterbox(self):
+    def _setup_resampling(self, target_intrinsics: Optional[np.ndarray]):
+        """Scale and offset that map raw pixels to network input pixels"""
         raw_width, raw_height = self.index.raw_size
+        raw_intrinsics = self.index.intrinsics
         output_height, output_width = self.image_size
 
-        self.scale = min(output_width / raw_width, output_height / raw_height)
-        self.resized_width = round(raw_width * self.scale)
-        self.resized_height = round(raw_height * self.scale)
-        self.pad_x = (output_width - self.resized_width) // 2
-        self.pad_y = (output_height - self.resized_height) // 2
+        # default: letterbox, the whole raw image fitted into the network input
+        if target_intrinsics is None:
+            scale = min(output_width / raw_width, output_height / raw_height)
+            scale_x = scale_y = scale
 
-        intrinsics = self.index.intrinsics.copy()
-        intrinsics[:2, :2] *= self.scale
-        intrinsics[0, 2] = intrinsics[0, 2] * self.scale + self.pad_x
-        intrinsics[1, 2] = intrinsics[1, 2] * self.scale + self.pad_y
+        # otherwise resample into a virtual camera with the given intrinsics (scale and shift only),
+        # padding with black where that camera sees past the raw image and cropping where it sees less
+        else:
+            scale_x = target_intrinsics[0, 0] / raw_intrinsics[0, 0]
+            scale_y = target_intrinsics[1, 1] / raw_intrinsics[1, 1]
+
+        self.resized_width = round(raw_width * scale_x)
+        self.resized_height = round(raw_height * scale_y)
+
+        # the exact scale of the rounded resize, so projections and intrinsics match the pixels
+        self.scale = np.array([self.resized_width / raw_width, self.resized_height / raw_height])
+
+        self.offset = (
+            np.array([output_width - self.resized_width, output_height - self.resized_height]) // 2
+            if target_intrinsics is None
+            else np.round(target_intrinsics[:2, 2] - raw_intrinsics[:2, 2] * self.scale).astype(int)
+        )
+
+        intrinsics = raw_intrinsics.copy()
+        intrinsics[:2] *= self.scale[:, None]
+        intrinsics[:2, 2] += self.offset
 
         self.intrinsics = torch.tensor(intrinsics, dtype=torch.float32)  # of the network input
 
@@ -184,7 +204,7 @@ class DreamDataset(Dataset):
                 f'but the camera settings say {self.index.raw_size}'
             )
 
-        image = self._letterbox(TF.to_image(image))
+        image = self._resample(TF.to_image(image))
 
         if self.color_jitter is not None:
             image = self.color_jitter(image)
@@ -193,7 +213,7 @@ class DreamDataset(Dataset):
 
         projections = (
             self.index.projections[frame_index] * self.scale +
-            np.array([self.pad_x, self.pad_y])
+            self.offset
         )
 
         return {
@@ -204,22 +224,23 @@ class DreamDataset(Dataset):
             'frame_index': frame_index,
         }
 
-    def _letterbox(self, image: torch.Tensor) -> torch.Tensor:
+    def _resample(self, image: torch.Tensor) -> torch.Tensor:
         output_height, output_width = self.image_size
+        offset_x, offset_y = (int(value) for value in self.offset)
 
         image = TF.resize(image, [self.resized_height, self.resized_width], antialias=True)
+        image = TF.to_dtype(image, torch.float32, scale=True)
 
-        image = TF.pad(
+        # negative padding crops
+        return F.pad(
             image,
             [
-                self.pad_x,
-                self.pad_y,
-                output_width - self.resized_width - self.pad_x,
-                output_height - self.resized_height - self.pad_y,
+                offset_x,
+                output_width - self.resized_width - offset_x,
+                offset_y,
+                output_height - self.resized_height - offset_y,
             ]
         )
-
-        return TF.to_dtype(image, torch.float32, scale=True)
 
 
 def split_indices(num_frames: int, val_fraction: float, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:

@@ -1,0 +1,92 @@
+# Results
+
+Single seed (0), 8 epochs on `panda_synth_train_dr`, evaluated on up to 6000 evenly spaced frames per test set.
+Errors in mm. "depth" is the error along the camera ray, "lateral" the error across it (medians).
+`scale*` is the median per-frame scale along the rays that best fits the ground truth (1 = no size/distance bias).
+
+## 1. Synthetic test set (`panda_synth_test_dr`)
+
+| run | ADD | AUC | depth | lateral | bone error |
+|---|---|---|---|---|---|
+| gap_frozen_diff (paper setup) | 354.5 | 0.002 | 121 | 246 | 4.6 |
+| attention_frozen_diff | 141.2 | 0.103 | 61 | 66 | 4.1 |
+| gap_ft_diff | 46.3 | 0.559 | 20 | 21 | 4.3 |
+| attention_ft_diff | 47.6 | 0.547 | 20 | 22 | 3.6 |
+| flatten_ft_diff | 42.8 | 0.590 | 19 | 17 | 3.8 |
+| gap_ft_reg | 43.7 | 0.579 | 19 | 23 | 9.4 |
+| attention_ft_reg | 42.3 | 0.592 | 18 | 22 | 8.9 |
+
+The mean training pose scores 388 mm. With a fine-tuned backbone, the pooling choice moves ADD by about 5 mm.
+Depth error is no larger than lateral error, while a rigid-shape PnP fit with the same 2D noise would give depth
+1.7 times lateral (`depth_excess` about 0.5, see `scripts/geometry_floor.py`). On the training camera, Z is not ill-posed.
+
+## 2. Where position information lives
+
+`scripts/probe_position.py`, on held-out `panda_synth_test_dr` frames:
+
+![position probe](figures/position_probe.png)
+
+- **Shift test**: shift the image right by dx and measure how far the predicted keypoints move when projected.
+  1 means the prediction follows the robot, 0 means it ignores where the robot is.
+- **Linear probe**: ridge regression from pooled features to the 2D keypoints. Fitted on 2000 frames, scored on another 2000.
+  For comparison, always predicting the mean position gives 70 px.
+
+| run | shift slope | probe, trunk GAP (px) | probe, head input (px) | saliency on hand (x uniform) |
+|---|---|---|---|---|
+| gap_frozen_diff | 0.06 | 67 | 62 | 1.9 |
+| attention_frozen_diff | 0.84 | 67 | 38 | 3.5 |
+| gap_ft_diff | 0.85 | 25 | 25 | 5.6 |
+| attention_ft_diff | 0.81 | 26 | 26 | 5.7 |
+| flatten_ft_diff | 0.93 | 41 | 26 | 6.1 |
+
+- **Frozen ImageNet trunk with GAP:** position cannot be read linearly from the pooled features, and the prediction does not move when the robot moves.
+  The saliency still lands on the robot, so the model reads the arm's appearance but not where it is.
+  It samples skeletons from the prior.
+- **Same frozen trunk with attention pooling:** the prediction follows the image (slope 0.84). The information is in the
+  spatial feature map, and GAP is what throws it away.
+- **Fine-tuned trunks:** they write position into their channel values, so it survives GAP (probe 25 px).
+  This happens even when the pooling has its own position encoding (attention_ft).
+  The flatten trunk relies on this less (41 px), because its pooling keeps the grid.
+
+![saliency](figures/saliency.png)
+
+The saliency is SmoothGrad of the predicted hand position. It is backpropagated through all 100 sampler steps with the sampler noise fixed.
+The attention_ft "hand" query attends mid-arm, not at the hand: nothing in the training forces the queries to be specific to a keypoint.
+
+## 3. Real cameras: the depth error is a focal-length mismatch
+
+Training renders use fx = 320 px at 640 x 480. The real cameras use 400 px (azure), 525 px (kinect360) and 615 px (realsense, orb).
+The network never sees the intrinsics, so it learns how big the arm looks at each distance for one lens only.
+`evaluate.py --canonical-camera` resamples each test image into the training camera before inference: the image is scaled and shifted, and the border is padded black.
+
+ADD (mm) and `scale*` as captured, and resampled to the training camera:
+
+| run | camera | ADD as captured | ADD resampled | scale* as captured | scale* resampled |
+|---|---|---|---|---|---|
+| gap_ft_diff | azure | 181.5 | 57.9 | 1.19 | 1.01 |
+| gap_ft_diff | kinect360 | 382.8 | 78.7 | 1.41 | 1.02 |
+| gap_ft_diff | realsense | 554.8 | 89.1 | 1.63 | 1.04 |
+| gap_ft_diff | orb | 575.1 | 189.6 | 1.63 | 1.04 |
+| attention_ft_diff | azure | 174.3 | 55.6 | 1.18 | 1.00 |
+| attention_ft_diff | kinect360 | 395.1 | 82.9 | 1.43 | 1.02 |
+| attention_ft_diff | realsense | 558.7 | 82.6 | 1.64 | 1.02 |
+| attention_ft_diff | orb | 573.6 | 164.4 | 1.62 | 1.01 |
+| flatten_ft_diff | realsense | 580.6 | 92.1 | 1.69 | 1.02 |
+| gap_ft_reg | realsense | 552.7 | 92.7 | 1.63 | 1.04 |
+
+The full tables are in `runs/summary.md` and `runs/summary_canonical.md` (`scripts/summarize.py --eval-dir eval_canonical`).
+Resampling removes the size/distance bias (`scale*` goes to about 1) and cuts real-camera ADD by 3–7 times, with no retraining.
+After resampling, depth and lateral errors are comparable again (`depth_excess` 0.3–0.6).
+What remains is mostly a 2D sim-to-real gap (3–9 px median reprojection error against about 4 px on synthetic data), and it is largest on orb.
+
+## Answer to "is Z ill-posed, and is it GAP?"
+
+- **On the training camera, Z is not ill-posed.** Fine-tuned models get depth as accurately as lateral position.
+- **GAP matters only with a frozen backbone (the paper's setup).** There it removes the robot's position entirely.
+  Fine-tuning teaches the trunk to encode position in its channels, after which the pooling hardly matters.
+- **The large Z error on real images is a focal-length mismatch.** Resampling to the training camera fixes most of it.
+  A proper fix would normalise the camera at training time as well, or condition the model on the intrinsics.
+
+Caveats: one seed per run. The shift test fills the uncovered strip with black.
+The canonical resampling adds a black border the network never saw in training. Despite that it helps a lot,
+so the remaining real-camera error is probably slightly overstated.
