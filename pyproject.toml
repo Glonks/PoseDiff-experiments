@@ -1,0 +1,27 @@
+[project]
+name = "posediff"
+version = "0.2.0"
+description = "A careful re-examination of PoseDiff (diffusion-based robot pose estimation) on DREAM"
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.4",
+  "torchvision>=0.19",
+  "numpy",
+  "pyyaml",
+  "pillow",
+  "opencv-python-headless",
+  "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

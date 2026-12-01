@@ -1,56 +1,75 @@
-# PoseDiff-experiments
+# PoseDiff, re-examined
 
-This project aims to understand some of the design decisions implemented in the paper
-"PoseDiff: A Unified Diffusion Model Bridging Robot Pose Estimation and Video-To-Action Control"
-and (maybe) provide support for them, and also explore some directions that we hypothesize can
-improve performance.
+A self-contained, careful re-implementation of
+[PoseDiff](docs/PoseDiff_arXiv2509.24591v1.pdf) (arXiv 2509.24591), a conditional diffusion model that
+predicts 3D robot keypoints from a single RGB image, and a set of controlled experiments on where it
+fails.
 
-## Directions to explore
-- D1: Increasing timesteps to make it easier to learn
-- D2: Use CFG to reduce pose diversity
-- D3: Using historical information (in some form) to make more informed decisions
+The paper was withdrawn by its authors on 30 Oct 2025 with the comment *"The experimental setup and
+metrics lacks rigor, affecting the fairness of the comparisons."* Reading the paper, the likely issues
+are a random 80/20 frame split of video sequences (near-duplicate frames in train and test) and
+comparison against baselines that were trained on synthetic data and tested sim-to-real, while
+PoseDiff trained on the real test distribution. This repository therefore trains only on DREAM's
+synthetic training set and evaluates on the held-out synthetic test sets and the four real sets.
 
-## Model taxonomy
-- Baseline: DDPM with 100 timesteps
-- M1: DDPM with 1000 timesteps [D1]
-- M2: DPM++ with 1000 timesteps [D1] [Recover some performance]
-- M3: DPM++ (+ CFG) with 1000 timesteps [D2]
-- M4: DDPM (+ CFG) with 1000 timesteps [D2] [Stretch]
-- M5: DDPM with 100 timesteps and historical features [D3]
-- M6: DDPM with 1000 timesteps and historical features [D3] [Stretch]
+## Question 1: is depth (Z) ill-posed, or is it the global average pooling?
 
-## Things implemented
-- DDPM sampler
-- Conditional UNet
-- CFG wrapper
-- PoseDiff orchestration
+Earlier experiments found X and Y well constrained and Z not. The robot's morphology is fixed, so
+depth should be recoverable from a single image with known intrinsics. Three explanations compete:
 
-## Things to do
-- Implement:
-  - Have the dataset produce flattened keypoint data
-  - DPM++ sampler [Aayush]
-  - LogSNR scheduling
-  - Dataset [Kushal]
-  - Optical flow based feature extractor [Shubh]
-  - Training machinery (Trainer)
-  - Evaluation machinery
-- Test:
-  - Dataset
-  - DDPM sampler
-  - Conditional UNet
-  - CFG wrapper
-  - PoseDiff orchestration
-  - DPM++ sampler
-  - Optical flow based feature extractor
-  - Training machinery
-  - Evaluation machinery
-- Figure out the compute
-- Train:
-  - Baseline
-  - M1
-  - M2
-  - M3
-  - (Maybe) M4
-  - M5
-  - (Maybe) M6
-- Write the report
+1. **Geometry.** Depth is inherently less observable than image-plane position.
+2. **Representation.** Global average pooling of a frozen ImageNet ResNet discards the spatial layout
+   (apparent size, foreshortening) that carries the depth signal.
+3. **Cross-camera ambiguity.** Without intrinsics, the same image is consistent with a robot at
+   different depths for different focal lengths.
+
+What is measured:
+
+| Diagnostic | What it separates |
+|---|---|
+| `scripts/geometry_floor.py` | Learning-free: bone-length rigidity, and the rigid-shape PnP floor (depth/lateral error ratio under 2D noise with the exact shape known). |
+| Per-axis and ray-decomposed error | Depth error along the camera ray vs perpendicular to it. |
+| `z_excess` | Model depth/lateral ratio divided by the geometric floor. Near 1: depth is as good as 2D accuracy allows. Well above 1: the model is not using shape and scale cues. |
+| Best-fit ray scale `scale*`, `ADD@scale*` | The perspective size/distance ambiguity: a skeleton right in the image but at the wrong distance. |
+| Bone-length error | Whether predictions respect the fixed morphology. |
+
+Experiments (`configs/exp/`) vary one factor at a time on the same ResNet-50 feature map:
+
+| Experiment | Pooling | Backbone | Head |
+|---|---|---|---|
+| `gap_frozen_diff` (paper) | global average | frozen | DDPM |
+| `gap_ft_diff` | global average | fine-tuned | DDPM |
+| `attn_frozen_diff` | per-keypoint attention + 2D pos. enc. | frozen | DDPM |
+| `attn_ft_diff` | per-keypoint attention + 2D pos. enc. | fine-tuned | DDPM |
+| `flatten_ft_diff` | none (grid flattened) | fine-tuned | DDPM |
+| `gap_ft_reg`, `attn_ft_reg` | as above | fine-tuned | same U-Net, direct regression |
+
+Results: see [docs/results.md](docs/results.md).
+
+## Layout
+
+```
+src/posediff/
+  config.py           typed config, YAML + dotted overrides
+  data/dream.py       DREAM loader (NDDS format), cached index, letterboxing with exact intrinsics
+  models/encoder.py   ResNet trunk + gap / flatten / attn pooling
+  models/unet.py      FiLM-conditioned 1D U-Net
+  models/diffusion.py DDPM (cosine schedule, epsilon prediction)
+  models/posediff.py  the model; diffusion or regression head
+  metrics.py          ADD, AUC, ray decomposition, scale ambiguity, PnP floor
+  train.py, evaluate.py
+scripts/              download, geometry floor, experiment queue, summary table
+tests/                diffusion math, metrics, model shapes
+```
+
+## Usage
+
+```bash
+uv venv && uv pip install -e ".[dev]"
+scripts/download_dream.sh ~/data/dream            # Panda subsets, ~11 GB (needs gdown)
+pytest
+python scripts/geometry_floor.py ~/data/dream
+python -m posediff.train configs/base.yaml configs/exp/gap_frozen_diff.yaml
+python -m posediff.evaluate runs/gap_frozen_diff/last.pt --max-frames 6000
+python scripts/summarize.py runs
+```

@@ -1,0 +1,11 @@
+# Shared defaults. Experiment files in configs/exp/ override only what they vary.
+out_dir: runs
+data:
+  root: ~/data/dream
+  train: synthetic/panda_synth_train_dr
+  image_height: 240
+  image_width: 320
+  target_norm: isotropic
+train:
+  epochs: 8
+  batch_size: 64

@@ -1,0 +1,3 @@
+name: gap_ft_reg
+encoder: {pooling: gap, freeze: false}
+head: {kind: regression}

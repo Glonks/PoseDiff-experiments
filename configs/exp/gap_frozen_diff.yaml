@@ -1,0 +1,4 @@
+# Paper setup: frozen ImageNet ResNet-50, global average pooling, DDPM head.
+name: gap_frozen_diff
+encoder: {pooling: gap, freeze: true}
+head: {kind: diffusion}
