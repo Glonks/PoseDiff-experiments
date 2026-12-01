@@ -121,6 +121,22 @@ def test_model_shapes(pooling: str, kind: str):
     assert prediction.shape == (2, 3, 7, 3)
 
 
+@pytest.mark.parametrize('pooling', ['gap', 'flatten', 'attention'])
+def test_dino_trunk_shapes(pooling: str):
+    config = Config(
+        data=DataConfig(image_height=56, image_width=84),
+        encoder=EncoderConfig(backbone='dinov2_vitb14_reg', pretrained=False, pooling=pooling),  # type: ignore
+        head=HeadConfig(num_timesteps=5)
+    )
+    model = PoseDiff(config, np.zeros(3), np.ones(3))
+
+    image = torch.randn(2, 3, 56, 84)
+
+    assert model.encoder.trunk(image).shape == (2, 32, 4, 6)
+
+    model.compute_loss(image, torch.randn(2, 7, 3)).backward()
+
+
 @pytest.mark.parametrize('experiment', EXPERIMENT_NAMES)
 def test_experiment_configs_compose(experiment: str):
     with initialize_config_dir(version_base='1.3', config_dir=str(CONFIG_DIR)):

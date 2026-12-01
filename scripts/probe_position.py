@@ -14,6 +14,7 @@ from matplotlib.colors import LinearSegmentedColormap
 
 from posediff.models import PoseDiff
 from posediff.metrics import project
+from posediff.config import Config as TrainingConfig
 from posediff.datasets import DreamDataset
 from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 
@@ -26,12 +27,17 @@ from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 #             through the whole diffusion sampler with its noise fixed
 
 RUN_COLORS = {
-    'gap_frozen_diff':       '#257de0',
-    'gap_ft_diff':           '#f47230',
-    'attention_frozen_diff': '#00b894',
-    'attention_ft_diff':     '#f2a600',
-    'flatten_ft_diff':       '#ee7fac',
+    'gap_frozen_diff':              '#257de0',
+    'gap_ft_diff':                  '#f47230',
+    'attention_frozen_diff':        '#00b894',
+    'attention_ft_diff':            '#f2a600',
+    'flatten_ft_diff':              '#ee7fac',
+    'gap_frozen_dinov2_diff':       '#008a17',
+    'attention_frozen_dinov2_diff': '#6a4ce2',
 }
+
+# runs whose per-keypoint attention is drawn next to the saliency maps
+ATTENTION_RUNS = ['attention_ft_diff', 'attention_frozen_dinov2_diff']
 
 TEXT_COLOR = '#3d3d3d'
 GRID_COLOR = '#e4e4e4'
@@ -268,18 +274,21 @@ def style_axes(axes: plt.Axes):
     axes.set_axisbelow(True)
 
 
+@dataclass
+class FigureColumn:
+    title:    str
+    images:   torch.Tensor      # num_frames, 3, height, width (each run sees its own input size)
+    heats:    list[np.ndarray]  # num_frames maps, any resolution, stretched over the image
+    colormap: LinearSegmentedColormap
+
+
 def plot_saliency_figure(
     images: torch.Tensor,
     projections: np.ndarray,
-    saliencies: dict[str, list[np.ndarray]],
-    attention_maps: np.ndarray | None,
+    columns: list[FigureColumn],
     path: Path
 ):
-    saliency_map = LinearSegmentedColormap.from_list('saliency', ['#f4723200', '#f47230ff'])
-    attention_colormap = LinearSegmentedColormap.from_list('attention', ['#257de000', '#257de0ff'])
-
-    run_names = list(saliencies)
-    num_columns = 1 + len(run_names) + (attention_maps is not None)
+    num_columns = 1 + len(columns)
     num_rows = len(images)
 
     figure, axes_grid = plt.subplots(
@@ -289,57 +298,60 @@ def plot_saliency_figure(
         squeeze=False
     )
 
-    for row, image in enumerate(images):
-        gray = display_image(image).mean(axis=-1)
+    for row in range(num_rows):
+        axes = axes_grid[row, 0]
+        axes.axis('off')
+        axes.imshow(display_image(images[row]))
+        axes.plot(
+            projections[row, :, 0],
+            projections[row, :, 1],
+            '-o',
+            color='#ffffff',
+            markersize=3,
+            linewidth=1
+        )
+        axes.plot(*projections[row, HAND_INDEX], 'o', color='#ec4647', markersize=5)
 
-        panels = [('image + true keypoints', None, None)]
-        panels += [(run_name, saliencies[run_name][row], saliency_map) for run_name in run_names]
-        if attention_maps is not None:
-            panels.append(('attention_ft_diff\nhand query attention', attention_maps[row], attention_colormap))
+        if row == 0:
+            axes.set_title('image + true keypoints', fontsize=8, color=TEXT_COLOR)
 
-        for column, (title, heat, colormap) in enumerate(panels):
-            axes = axes_grid[row, column]
+        for column_index, column in enumerate(columns, start=1):
+            axes = axes_grid[row, column_index]
             axes.axis('off')
 
-            if heat is None:
-                axes.imshow(display_image(image))
-                axes.plot(
-                    projections[row, :, 0],
-                    projections[row, :, 1],
-                    '-o',
-                    color='#ffffff',
-                    markersize=3,
-                    linewidth=1
-                )
-                axes.plot(*projections[row, HAND_INDEX], 'o', color='#ec4647', markersize=5)
-            else:
-                axes.imshow(gray, cmap='gray', vmin=0, vmax=1)
-                axes.imshow(
-                    heat / (np.percentile(heat, 99.8) + 1e-12),
-                    cmap=colormap,
-                    vmin=0,
-                    vmax=1,
-                    extent=(-0.5, gray.shape[1] - 0.5, gray.shape[0] - 0.5, -0.5),
-                    interpolation='bilinear' if heat.shape != gray.shape else 'nearest'
-                )
-                axes.plot(
-                    *projections[row, HAND_INDEX],
-                    'o',
-                    markerfacecolor='none',
-                    markeredgecolor='#ec4647',
-                    markersize=7
-                )
+            gray = display_image(column.images[row]).mean(axis=-1)
+            heat = column.heats[row]
+
+            # the true hand in this run's own input (letterboxing differs slightly between input sizes)
+            scale = np.array([gray.shape[1] / images.shape[-1], gray.shape[0] / images.shape[-2]])
+
+            axes.imshow(gray, cmap='gray', vmin=0, vmax=1)
+            axes.imshow(
+                heat / (np.percentile(heat, 99.8) + 1e-12),
+                cmap=column.colormap,
+                vmin=0,
+                vmax=1,
+                extent=(-0.5, gray.shape[1] - 0.5, gray.shape[0] - 0.5, -0.5),
+                interpolation='bilinear' if heat.shape != gray.shape else 'nearest'
+            )
+            axes.plot(
+                *(projections[row, HAND_INDEX] * scale),
+                'o',
+                markerfacecolor='none',
+                markeredgecolor='#ec4647',
+                markersize=7
+            )
 
             if row == 0:
-                axes.set_title(title, fontsize=8, color=TEXT_COLOR)
+                axes.set_title(column.title, fontsize=8, color=TEXT_COLOR)
 
     figure.suptitle(
-        'What moves the predicted hand: |d hand / d image| (orange), true hand circled in red',
+        'What moves the predicted hand: |d hand / d image| (orange), hand query attention (blue), true hand in red',
         fontsize=10,
         color=TEXT_COLOR
     )
     figure.tight_layout()
-    figure.savefig(path, dpi=150)
+    figure.savefig(path, dpi=110)
     plt.close(figure)
 
 
@@ -420,44 +432,63 @@ def plot_probe_figure(results: dict[str, dict], path: Path):
     plt.close(figure)
 
 
+def read_run_config(runs_dir: str, run_name: str) -> TrainingConfig:
+    return torch.load(Path(runs_dir) / run_name / 'last.pt', map_location='cpu', weights_only=False)['config']
+
+
+def load_probe_data(
+    run_name: str,
+    config: Config,
+    frame_positions: np.ndarray,
+    cache: dict[tuple[int, int], tuple[dict[str, torch.Tensor], np.ndarray]]
+) -> tuple[dict[str, torch.Tensor], np.ndarray]:
+    """The same frames at the input size this run was trained with, and that input's intrinsics"""
+    model_config = read_run_config(config.runs_dir, run_name)
+    image_size = (model_config.data.image_height, model_config.data.image_width)
+
+    if image_size not in cache:
+        dataset = DreamDataset(
+            Path(model_config.data.root).expanduser() / config.test_set,
+            model_config.keypoint_names,
+            image_size
+        )
+
+        cache[image_size] = (load_images(dataset, frame_positions), dataset.intrinsics.numpy().astype(np.float64))
+
+    return cache[image_size]
+
+
 def main(config: Config):
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    models = {
-        run_name: PoseDiff.from_checkpoint(Path(config.runs_dir) / run_name / 'last.pt', device)
-        for run_name
-        in config.runs
-    }
-    model_config = next(iter(models.values())).config
-
-    dataset = DreamDataset(
-        Path(model_config.data.root).expanduser() / config.test_set,
-        model_config.keypoint_names,
-        (model_config.data.image_height, model_config.data.image_width)
-    )
-    intrinsics = dataset.intrinsics.numpy().astype(np.float64)
+    data_cache = {}
+    reference_config = read_run_config(config.runs_dir, config.runs[0])
+    num_test_frames = len(DreamDataset(
+        Path(reference_config.data.root).expanduser() / config.test_set,
+        reference_config.keypoint_names
+    ))
 
     generator = np.random.default_rng(config.seed)
-    probe_positions = generator.permutation(len(dataset))[:config.probe_frames]
-    probe_data = load_images(dataset, probe_positions)
+    probe_positions = generator.permutation(num_test_frames)[:config.probe_frames]
+    reference_data, _ = load_probe_data(config.runs[0], config, probe_positions, data_cache)
 
     # shift and saliency use held-out frames with the whole robot at least a shift away from the border,
     # so shifting never pushes it out of view and the true hand is inside the image
     num_probe_train = len(probe_positions) // 2
-    projections = probe_data['projections'].numpy()
+    projections = reference_data['projections'].numpy()
+    image_height, image_width = reference_data['image'].shape[-2:]
     margin = max(abs(shift) for shift in config.shifts)
     in_view = (
         (projections[..., 0] >= margin).all(axis=-1) &
-        (projections[..., 0] < model_config.data.image_width - margin).all(axis=-1) &
+        (projections[..., 0] < image_width - margin).all(axis=-1) &
         (projections[..., 1] >= 0).all(axis=-1) &
-        (projections[..., 1] < model_config.data.image_height).all(axis=-1)
+        (projections[..., 1] < image_height).all(axis=-1)
     )
     in_view_positions = np.flatnonzero(in_view[num_probe_train:]) + num_probe_train
-
-    shift_data = {key: value[in_view_positions[:config.shift_frames]] for key, value in probe_data.items()}
-    saliency_data = {key: value[in_view_positions[-config.saliency_frames:]] for key, value in probe_data.items()}
+    shift_positions = in_view_positions[:config.shift_frames]
+    saliency_positions = in_view_positions[-config.saliency_frames:]
     print(f'{len(in_view_positions)} held-out frames with the robot in view', flush=True)
 
     mean_baseline_px = float(
@@ -465,30 +496,64 @@ def main(config: Config):
         .mean()
     )
 
-    results, saliencies = {}, {}
-    for run_name, model in models.items():
+    saliency_colormap = LinearSegmentedColormap.from_list('saliency', ['#f4723200', '#f47230ff'])
+    attention_colormap = LinearSegmentedColormap.from_list('attention', ['#257de000', '#257de0ff'])
+
+    results, columns, attention_columns = {}, [], []
+    for run_name in config.runs:
+        model = PoseDiff.from_checkpoint(Path(config.runs_dir) / run_name / 'last.pt', device)
+        probe_data, intrinsics = load_probe_data(run_name, config, probe_positions, data_cache)
+
         probe = run_probe(model, probe_data, config.batch_size)
         probe['mean_baseline_px'] = mean_baseline_px
 
-        shift = run_shift_test(model, shift_data['image'], intrinsics, config.shifts, config.batch_size, config.seed)
+        shift = run_shift_test(
+            model,
+            probe_data['image'][shift_positions],
+            intrinsics,
+            config.shifts,
+            config.batch_size,
+            config.seed
+        )
 
-        saliencies[run_name] = [
+        saliency_images = probe_data['image'][saliency_positions]
+        saliencies = [
             hand_saliency(model, image, config.smoothing_samples, config.smoothing_sigma, config.seed)
             for image
-            in saliency_data['image']
+            in saliency_images
         ]
         concentrations = [
-            saliency_concentration(saliency, projections[HAND_INDEX].numpy(), config.hand_radius_px)
-            for saliency, projections
-            in zip(saliencies[run_name], saliency_data['projections'])
+            saliency_concentration(saliency, frame_projections[HAND_INDEX].numpy(), config.hand_radius_px)
+            for saliency, frame_projections
+            in zip(saliencies, probe_data['projections'][saliency_positions])
         ]
 
         results[run_name] = {
             'probe':                  probe,
             'shift':                  shift,
             'saliency_concentration': float(np.median(concentrations)),
-            'saliency_finite':        bool(all(np.isfinite(saliency).all() for saliency in saliencies[run_name])),
+            'saliency_finite':        bool(all(np.isfinite(saliency).all() for saliency in saliencies)),
         }
+
+        figure_images = saliency_images[:config.figure_frames]
+        columns.append(FigureColumn(run_name, figure_images, saliencies[:config.figure_frames], saliency_colormap))
+
+        if run_name in ATTENTION_RUNS:
+            with torch.no_grad():
+                attention_maps = (
+                    model.encoder.attention_maps(figure_images.to(device))
+                    [:, HAND_INDEX]  # figure_frames, grid_height, grid_width
+                    .float()
+                    .cpu()
+                    .numpy()
+                )
+
+            attention_columns.append(FigureColumn(
+                f'{run_name}\nhand query',
+                figure_images,
+                list(attention_maps),
+                attention_colormap
+            ))
 
         print(
             f'{run_name}: probe trunk {probe["trunk_gap"]["pixel_error_px"]:.1f}px '
@@ -498,27 +563,13 @@ def main(config: Config):
             flush=True
         )
 
-        model.cpu()
+        del model
         torch.cuda.empty_cache()
 
-    attention_maps = None
-    if 'attention_ft_diff' in models:
-        attention_model = models['attention_ft_diff'].to(device)
-
-        with torch.no_grad():
-            attention_maps = (
-                attention_model.encoder.attention_maps(saliency_data['image'][:config.figure_frames].to(device))
-                [:, HAND_INDEX]  # figure_frames, grid_height, grid_width
-                .float()
-                .cpu()
-                .numpy()
-            )
-
     plot_saliency_figure(
-        saliency_data['image'][:config.figure_frames],
-        saliency_data['projections'][:config.figure_frames].numpy(),
-        {run_name: maps[:config.figure_frames] for run_name, maps in saliencies.items()},
-        attention_maps,
+        reference_data['image'][saliency_positions[:config.figure_frames]],
+        reference_data['projections'][saliency_positions[:config.figure_frames]].numpy(),
+        columns + attention_columns,
         output_dir / 'saliency.png'
     )
     plot_probe_figure(results, output_dir / 'position_probe.png')

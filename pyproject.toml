@@ -9,6 +9,7 @@ dependencies = [
   "numpy",
   "tyro",
   "hydra-core>=1.3",
+  "transformers>=4.48",
   "pillow",
   "opencv-python-headless",
   "matplotlib",

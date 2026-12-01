@@ -60,7 +60,7 @@ class DataConfig:
 
 @dataclass
 class EncoderConfig:
-    backbone:         str     = 'resnet50'
+    backbone:         str     = 'resnet50'  # torchvision resnet*, or dinov2_vit{s,b,l}14_reg
     pretrained:       bool    = True
     freeze:           bool    = True
     pooling:          Pooling = Pooling.gap

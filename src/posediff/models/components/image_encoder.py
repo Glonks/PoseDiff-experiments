@@ -4,6 +4,8 @@ import torch.nn as nn
 
 from torchvision import models
 
+from .dino_trunk import DinoTrunk
+
 
 def sincos_position_encoding_2d(height: int, width: int, embedding_dim: int) -> torch.Tensor:
     quarter_dim = embedding_dim // 4
@@ -26,7 +28,7 @@ def sincos_position_encoding_2d(height: int, width: int, embedding_dim: int) -> 
 
 # every pooling sees the same feature map, so pooling is the only thing that changes between them
 class ImageEncoder(nn.Module):
-    """ResNet trunk (stride 32) and a pooling of its feature map into one feature vector"""
+    """ResNet (stride 32) or DINOv2 (patch 14) trunk and a pooling of its feature map into one feature vector"""
 
     def __init__(
         self,
@@ -48,8 +50,12 @@ class ImageEncoder(nn.Module):
         self.freeze = freeze
         self.pooling = pooling
 
-        resnet = getattr(models, backbone)(weights='DEFAULT' if pretrained else None)
-        self.trunk = nn.Sequential(*list(resnet.children())[:-2])  # drop avgpool and fc
+        if backbone.startswith('dino'):
+            self.trunk = DinoTrunk(backbone, pretrained)
+        else:
+            resnet = getattr(models, backbone)(weights='DEFAULT' if pretrained else None)
+            self.trunk = nn.Sequential(*list(resnet.children())[:-2])  # drop avgpool and fc
+
         if freeze:
             self.trunk.requires_grad_(False)
 
