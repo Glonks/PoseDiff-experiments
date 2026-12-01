@@ -99,9 +99,9 @@ ADD in mm. The real cameras are resampled to the training camera (`--canonical-c
 - **DINOv2 averaged with GAP is as blind to position as averaged ResNet** (shift slope 0.15, 329 mm). Swapping the backbone does not fix the pooling problem.
 - **Frozen DINOv2 with attention pooling halves the frozen-backbone error** (141 to 74 mm on synthetic), but it is still about 1.6 times worse than a fine-tuned ResNet there.
   The validation curve was still falling slowly at epoch 8 (78.0 to 77.5 mm).
-- **On real images it transfers better.** Real-to-synthetic ADD ratio: 0.8 to 1.7 for frozen DINOv2, against 1.2 to 3.5 for fine-tuned ResNets.
+- **On real images it transfers better.** Real-to-synthetic ADD ratio: 0.8 to 1.7 for frozen DINOv2, against 1.2 to 4.1 for fine-tuned ResNets.
   It is the best model on orb (121 mm against 147 to 190 mm), and orb is the set with the largest synthetic-to-real gap.
-  On the other three cameras it is 6 to 40 mm behind, because of its weaker synthetic accuracy.
+  On the other three cameras it is 3 to 40 mm behind, because of its weaker synthetic accuracy.
 - **Cost:** training is no faster (about 180 img/s against 214 for fine-tuning ResNet-50 on the 4060).
   It would be faster only with cached features, which rules out per-step colour jitter.
 
