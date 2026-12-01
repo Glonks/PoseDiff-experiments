@@ -1,3 +1,0 @@
-name: attn_frozen_diff
-encoder: {pooling: attn, freeze: true}
-head: {kind: diffusion}

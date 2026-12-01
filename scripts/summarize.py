@@ -1,68 +1,126 @@
-"""Collect every run's evaluation into one table, with the depth diagnostics.
-
-    python scripts/summarize.py runs [--floor runs/geometry_floor.json] [--out runs/summary.md]
-
-z_excess = (model median depth error / model median lateral error) / (rigid-PnP floor ratio).
-Near 1: the model's depth is as good as its own 2D accuracy allows for a known rigid shape.
-Well above 1: depth is worse than geometry demands, so the model is not using morphology/scale cues.
-"""
-import argparse
 import json
-from pathlib import Path
-
+import tyro
 import numpy as np
 
-from posediff.metrics import add_per_sample, auc, bone_lengths, optimal_ray_scale, project, ray_decomposition
+from pathlib import Path
+from dataclasses import dataclass
 
-COLUMNS = ["run", "set", "ADD", "AUC", "|x|", "|y|", "|z|", "depth_med", "lat_med", "d/l", "floor", "z_excess",
-           "reproj_px", "scale*", "ADD@scale*", "bone_err"]
+from posediff.metrics import (
+    project,
+    bone_lengths,
+    area_under_curve,
+    average_distance,
+    ray_decomposition,
+    optimal_ray_scale
+)
+
+# depth_excess = (model depth error / model lateral error) / (rigid PnP floor ratio)
+# near 1: depth is as good as the model's own 2D accuracy allows for a known rigid shape
+# well above 1: depth is worse than geometry demands, the model is not using shape and scale cues
+
+COLUMNS = [
+    'run',
+    'set',
+    'ADD',
+    'AUC',
+    'depth_med',
+    'lateral_med',
+    'depth/lateral',
+    'floor',
+    'depth_excess',
+    'reproj_px',
+    'scale*',
+    'ADD@scale*',
+    'bone_err',
+]
 
 
-def row(run: str, set_name: str, z, floor: dict) -> dict:
-    pred, gt, K = z["pred"][:, 0].astype(np.float64), z["gt"].astype(np.float64), z["K"]
-    add = add_per_sample(pred, gt)
-    along, lateral = ray_decomposition(pred, gt)
-    d, l = np.median(np.abs(along)), np.median(lateral)
-    s = optimal_ray_scale(pred, gt)
-    fr = floor.get(set_name, {}).get("pnp_floor_net_input", [{}])[0].get("depth_over_lateral", np.nan)
-    ax = np.abs(pred - gt).mean((0, 1)) * 1000
+@dataclass
+class Config:
+    runs_dir: str = 'runs'
+    floor:    str = 'runs/geometry_floor.json'
+    output:   str = 'runs/summary.md'
+
+
+def summarize_run(run_name: str, set_name: str, results: np.lib.npyio.NpzFile, floor: dict) -> dict:
+    prediction = results['prediction'][:, 0].astype(np.float64)
+    ground_truth = results['ground_truth'].astype(np.float64)
+    intrinsics = results['intrinsics']
+
+    distances = average_distance(prediction, ground_truth)
+
+    depth_errors, lateral_errors = ray_decomposition(prediction, ground_truth)
+    depth_median = np.median(np.abs(depth_errors))
+    lateral_median = np.median(lateral_errors)
+
+    floor_ratio = (
+        floor
+        .get(set_name, {})
+        .get('pnp_floor', [{}])[0]
+        .get('depth_over_lateral', np.nan)
+    )
+
+    scales = optimal_ray_scale(prediction, ground_truth)
+
+    reprojection_errors = np.linalg.norm(
+        project(prediction, intrinsics) - project(ground_truth, intrinsics),
+        axis=-1
+    )
+
     return {
-        "run": run, "set": set_name.split("/")[-1],
-        "ADD": add.mean() * 1000, "AUC": auc(add),
-        "|x|": ax[0], "|y|": ax[1], "|z|": ax[2],
-        "depth_med": d * 1000, "lat_med": l * 1000, "d/l": d / l, "floor": fr, "z_excess": (d / l) / fr,
-        "reproj_px": np.linalg.norm(project(pred, K) - project(gt, K), axis=-1).mean(),
-        "scale*": np.median(s),
-        "ADD@scale*": add_per_sample(s[:, None, None] * pred, gt).mean() * 1000,
-        "bone_err": np.abs(bone_lengths(pred) - bone_lengths(gt)).mean() * 1000,
+        'run':           run_name,
+        'set':           set_name.split('/')[-1],
+        'ADD':           distances.mean() * 1000,
+        'AUC':           area_under_curve(distances),
+        'depth_med':     depth_median * 1000,
+        'lateral_med':   lateral_median * 1000,
+        'depth/lateral': depth_median / lateral_median,
+        'floor':         floor_ratio,
+        'depth_excess':  (depth_median / lateral_median) / floor_ratio,
+        'reproj_px':     np.median(reprojection_errors),
+        'scale*':        np.median(scales),
+        'ADD@scale*':    average_distance(scales[:, None, None] * prediction, ground_truth).mean() * 1000,
+        'bone_err':      np.abs(bone_lengths(prediction) - bone_lengths(ground_truth)).mean() * 1000,
     }
 
 
-def fmt(v) -> str:
-    if isinstance(v, str):
-        return v
-    return f"{v:.3f}" if abs(v) < 10 else f"{v:.1f}"
+def format_value(value) -> str:
+    if isinstance(value, str):
+        return value
+
+    return f'{value:.3f}' if abs(value) < 10 else f'{value:.1f}'
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("runs", default="runs", nargs="?")
-    p.add_argument("--floor", default="runs/geometry_floor.json")
-    p.add_argument("--out", default="runs/summary.md")
-    args = p.parse_args()
-    floor = json.load(open(args.floor)) if Path(args.floor).exists() else {}
+def main(config: Config):
+    floor = json.loads(Path(config.floor).read_text()) if Path(config.floor).exists() else {}
+
     rows = []
-    for npz in sorted(Path(args.runs).glob("*/eval/*.npz")):
-        set_name = npz.stem.replace("__", "/")
-        rows.append(row(npz.parent.parent.name, set_name, np.load(npz), floor))
-    rows.sort(key=lambda r: (r["set"], r["run"]))
-    lines = ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
-    lines += ["| " + " | ".join(fmt(r[c]) for c in COLUMNS) + " |" for r in rows]
-    text = "\n".join(lines)
-    print(text)
-    Path(args.out).write_text(text + "\n")
-    json.dump(rows, open(Path(args.out).with_suffix(".json"), "w"), indent=1, default=float)
+    for results_path in sorted(Path(config.runs_dir).glob('*/eval/*.npz')):
+        run_name = results_path.parent.parent.name
+        set_name = results_path.stem.replace('__', '/')
+
+        rows.append(summarize_run(run_name, set_name, np.load(results_path), floor))
+
+    rows.sort(key=lambda row: (row['set'], row['run']))
+
+    lines = [
+        '| ' + ' | '.join(COLUMNS) + ' |',
+        '|' + '---|' * len(COLUMNS),
+    ]
+    lines += [
+        '| ' + ' | '.join(format_value(row[column]) for column in COLUMNS) + ' |'
+        for row
+        in rows
+    ]
+
+    table = '\n'.join(lines)
+    print(table)
+
+    Path(config.output).write_text(table + '\n')
+    Path(config.output).with_suffix('.json').write_text(json.dumps(rows, indent=1, default=float))
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    config = tyro.cli(Config)
+
+    main(config)

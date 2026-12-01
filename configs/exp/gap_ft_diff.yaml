@@ -1,3 +1,0 @@
-name: gap_ft_diff
-encoder: {pooling: gap, freeze: false}
-head: {kind: diffusion}

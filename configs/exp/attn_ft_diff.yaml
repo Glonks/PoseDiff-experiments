@@ -1,3 +1,0 @@
-name: attn_ft_diff
-encoder: {pooling: attn, freeze: false}
-head: {kind: diffusion}

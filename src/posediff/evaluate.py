@@ -1,92 +1,157 @@
-"""Evaluate a checkpoint on the test sets.
-
-    python -m posediff.evaluate runs/<name>/last.pt [--sets synthetic/panda_synth_test_dr ...] [--samples 5]
-
-Writes `<run>/eval/<set>.json` (metrics) and `<run>/eval/<set>.npz` (predictions, gt, intrinsics).
-"""
-from __future__ import annotations
-
-import argparse
 import json
-from pathlib import Path
-
-import numpy as np
+import tyro
 import torch
+import numpy as np
+
+from pathlib import Path
+from typing import Optional
+from dataclasses import dataclass
 from torch.utils.data import DataLoader
 
-from .data.dream import DreamDataset
+from .models import PoseDiff
 from .metrics import evaluate
+from .datasets import DreamDataset
+
+
+@dataclass
+class Config:
+    checkpoint:  str
+    test_sets:   Optional[list[str]] = None  # defaults to the test sets the model was configured with
+    num_samples: int                 = 1
+    batch_size:  int                 = 128
+    max_frames:  Optional[int]       = 6000  # evenly spaced subsample of larger sets
 
 
 @torch.no_grad()
-def run_inference(model, dataset, device, batch_size=128, num_workers=8, num_samples=1, seed=0):
+def run_inference(
+    model: PoseDiff,
+    dataset: DreamDataset,
+    batch_size: int = 128,
+    num_workers: int = 8,
+    num_samples: int = 1,
+    seed: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    was_training = model.training
     model.eval()
-    gen = torch.Generator(device=device).manual_seed(seed)
+
+    generator = torch.Generator(device=model.device).manual_seed(seed)
     loader = DataLoader(dataset, batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
-    preds, gts = [], []
+
+    predictions, ground_truths = [], []
     for batch in loader:
-        image = batch["image"].to(device, non_blocking=True).to(memory_format=torch.channels_last)
-        with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
-            feat = model.features(image)
-        # Sampling runs in fp32: the denoising loop is cheap and precision matters at the end.
-        pred = model.predict_from_features(feat.float(), num_samples, gen)
-        preds.append(pred.cpu().numpy()); gts.append(batch["keypoints"].numpy())
-    model.train()
-    return (np.concatenate(preds).astype(np.float64), np.concatenate(gts).astype(np.float64),
-            dataset.K.numpy().astype(np.float64))
+        image = (
+            batch['image']
+            .to(model.device, non_blocking=True)
+            .to(memory_format=torch.channels_last)
+        )
+
+        with torch.autocast(model.device, dtype=torch.bfloat16, enabled=model.device == 'cuda'):
+            features = model.features(image)
+
+        # sampling runs in fp32: the denoising loop is cheap and precision matters at the end
+        prediction = model.predict(features.float(), num_samples, generator)  # batch_size, num_samples, num_keypoints, 3
+
+        predictions.append(prediction.cpu().numpy())
+        ground_truths.append(batch['keypoints'].numpy())
+
+    model.train(was_training)
+
+    return (
+        np.concatenate(predictions).astype(np.float64),
+        np.concatenate(ground_truths).astype(np.float64)
+    )
 
 
-def main(argv=None) -> None:
-    from .train import load_checkpoint
+def spearman_correlation(first: np.ndarray, second: np.ndarray) -> float:
+    first_ranks = np.argsort(np.argsort(first))
+    second_ranks = np.argsort(np.argsort(second))
 
-    parser = argparse.ArgumentParser()
-    parser.add_argument("checkpoint")
-    parser.add_argument("--sets", nargs="*", default=None)
-    parser.add_argument("--samples", type=int, default=1)
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--max-frames", type=int, default=None)
-    args = parser.parse_args(argv)
-
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model, cfg = load_checkpoint(args.checkpoint, device)
-    model.to(memory_format=torch.channels_last)
-    out_dir = Path(args.checkpoint).parent / "eval"
-    out_dir.mkdir(exist_ok=True)
-    root = Path(cfg.data.root).expanduser()
-    hw = (cfg.data.image_height, cfg.data.image_width)
-
-    for name in args.sets or cfg.data.test:
-        directory = root / name
-        if not directory.exists():
-            print(f"skip {name}: not found"); continue
-        ds = DreamDataset(directory, cfg.keypoint_names, hw)
-        if args.max_frames and len(ds) > args.max_frames:
-            ds.indices = np.linspace(0, len(ds) - 1, args.max_frames).round().astype(int)
-        pred, gt, K = run_inference(model, ds, device, args.batch_size, cfg.data.num_workers, args.samples)
-        metrics = evaluate(pred[:, 0], gt, K)
-        metrics["focal_px_net_input"] = float(K[0, 0])
-        if args.samples > 1:
-            spread = np.linalg.norm(pred - pred.mean(1, keepdims=True), axis=-1).mean((1, 2))
-            err = np.linalg.norm(pred.mean(1) - gt, axis=-1).mean(-1)
-            metrics["sample_spread_mm"] = float(spread.mean() * 1000)
-            metrics["spread_error_spearman"] = float(_spearman(spread, err))
-            z_spread = pred[..., 2].std(1).mean()
-            xy_spread = pred[..., :2].std(1).mean()
-            metrics["spread_z_over_xy"] = float(z_spread / xy_spread)
-        key = name.replace("/", "__")
-        with open(out_dir / f"{key}.json", "w") as f:
-            json.dump(metrics, f, indent=1)
-        np.savez_compressed(out_dir / f"{key}.npz", pred=pred.astype(np.float32), gt=gt.astype(np.float32),
-                            K=K, frames=ds.indices)
-        print(f"{name}: ADD {metrics['add_mean_mm']:.1f}mm  AUC {metrics['auc_100mm']:.3f}  "
-              f"|x| {metrics['abs_x_mm']:.1f} |y| {metrics['abs_y_mm']:.1f} |z| {metrics['abs_z_mm']:.1f}  "
-              f"reproj {metrics['reproj_px']:.1f}px  scale* {metrics['scale_opt_median']:.3f}", flush=True)
+    return float(np.corrcoef(first_ranks, second_ranks)[0, 1])
 
 
-def _spearman(a: np.ndarray, b: np.ndarray) -> float:
-    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
-    return float(np.corrcoef(ra, rb)[0, 1])
+def sample_spread_metrics(prediction: np.ndarray, ground_truth: np.ndarray) -> dict[str, float]:
+    mean_prediction = prediction.mean(axis=1)  # num_frames, num_keypoints, 3
+
+    spreads = (
+        np.linalg.norm(prediction - mean_prediction[:, None], axis=-1)
+        .mean(axis=(1, 2))  # num_frames
+    )
+    errors = (
+        np.linalg.norm(mean_prediction - ground_truth, axis=-1)
+        .mean(axis=-1)  # num_frames
+    )
+
+    return {
+        'sample_spread_mm':      float(spreads.mean() * 1000),
+        'spread_error_spearman': spearman_correlation(spreads, errors),
+        'spread_z_over_xy':      float(prediction[..., 2].std(axis=1).mean() / prediction[..., :2].std(axis=1).mean()),
+    }
 
 
-if __name__ == "__main__":
-    main()
+def main(config: Config):
+    print(config)
+
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+    model = PoseDiff.from_checkpoint(config.checkpoint, device).to(memory_format=torch.channels_last)
+    model_config = model.config
+
+    output_dir = Path(config.checkpoint).parent / 'eval'
+    output_dir.mkdir(exist_ok=True)
+
+    data_root = Path(model_config.data.root).expanduser()
+    image_size = (model_config.data.image_height, model_config.data.image_width)
+
+    for set_name in config.test_sets or model_config.data.test_sets:
+        if not (data_root / set_name).exists():
+            print(f'Skipping {set_name}: not found under {data_root}')
+            continue
+
+        dataset = DreamDataset(data_root / set_name, model_config.keypoint_names, image_size)
+        if config.max_frames and len(dataset) > config.max_frames:
+            dataset.frame_indices = (
+                np.linspace(0, len(dataset) - 1, config.max_frames)
+                .round()
+                .astype(int)
+            )
+
+        prediction, ground_truth = run_inference(
+            model,
+            dataset,
+            config.batch_size,
+            model_config.data.num_workers,
+            config.num_samples
+        )
+        intrinsics = dataset.intrinsics.numpy().astype(np.float64)
+
+        metrics = evaluate(prediction[:, 0], ground_truth, intrinsics)
+        metrics['focal_px_network_input'] = float(intrinsics[0, 0])
+
+        if config.num_samples > 1:
+            metrics.update(sample_spread_metrics(prediction, ground_truth))
+
+        file_stem = set_name.replace('/', '__')
+
+        with open(output_dir / f'{file_stem}.json', 'w') as file:
+            json.dump(metrics, file, indent=1)
+
+        np.savez_compressed(
+            output_dir / f'{file_stem}.npz',
+            prediction=prediction.astype(np.float32),
+            ground_truth=ground_truth.astype(np.float32),
+            intrinsics=intrinsics,
+            frame_indices=dataset.frame_indices
+        )
+
+        print(
+            f'{set_name}: ADD {metrics["add_mean_mm"]:.1f}mm AUC {metrics["auc_100mm"]:.3f} '
+            f'depth {metrics["depth_median_mm"]:.1f}mm lateral {metrics["lateral_median_mm"]:.1f}mm '
+            f'scale {metrics["optimal_scale_median"]:.3f}',
+            flush=True
+        )
+
+
+if __name__ == '__main__':
+    config = tyro.cli(Config)
+
+    main(config)

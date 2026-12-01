@@ -1,128 +1,219 @@
-"""Train PoseDiff.
-
-    python -m posediff.train configs/base.yaml configs/exp/gap_frozen.yaml [key.sub=value ...]
-"""
-from __future__ import annotations
-
-import argparse
 import json
 import math
 import time
-from pathlib import Path
-
-import numpy as np
+import tyro
 import torch
-import yaml
+import numpy as np
+
+from pathlib import Path
 from torch.utils.data import DataLoader
 
-from .config import Config, config_from_dict, load_config, to_dict
-from .data.dream import DreamDataset, build_index, split_indices, target_stats
-from .evaluate import run_inference
+from .models import PoseDiff
 from .metrics import evaluate
-from .models.posediff import PoseDiff
+from .evaluate import run_inference
+from .config import EXPERIMENTS, Config
+from .datasets import DreamDataset, split_indices, compute_target_statistics
 
 
-def load_checkpoint(path: str | Path, device="cpu") -> tuple[PoseDiff, Config]:
-    ckpt = torch.load(path, map_location="cpu", weights_only=False)
-    cfg = config_from_dict(ckpt["config"])
-    model = PoseDiff(cfg, ckpt["target_mean"], ckpt["target_std"])
-    model.load_state_dict(ckpt["model"])
-    return model.to(device).eval(), cfg
+def warmup_cosine(warmup_steps: int, total_steps: int):
+    def schedule(step: int) -> float:
+        if step < warmup_steps:
+            return (step + 1) / warmup_steps
+
+        progress = min(1.0, (step - warmup_steps) / max(1, total_steps - warmup_steps))
+
+        return 0.5 * (1 + math.cos(math.pi * progress))
+
+    return schedule
 
 
-def lr_lambda(warmup: int, total: int):
-    def f(step: int) -> float:
-        if step < warmup:
-            return (step + 1) / warmup
-        return 0.5 * (1 + math.cos(math.pi * min(1.0, (step - warmup) / max(1, total - warmup))))
-    return f
+def build_optimizer(model: PoseDiff, config: Config) -> torch.optim.Optimizer:
+    trunk_parameters = list(model.encoder.trunk.parameters())
+    trunk_parameter_ids = {id(parameter) for parameter in trunk_parameters}
+
+    head_parameters = [
+        parameter
+        for parameter
+        in model.parameters()
+        if id(parameter) not in trunk_parameter_ids and parameter.requires_grad
+    ]
+
+    parameter_groups = [{'params': head_parameters, 'lr': config.train.learning_rate}]
+    if not config.encoder.freeze:
+        parameter_groups.append({'params': trunk_parameters, 'lr': config.train.backbone_learning_rate})
+
+    return torch.optim.AdamW(parameter_groups, weight_decay=config.train.weight_decay)
 
 
-def main(argv=None) -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("configs", nargs="*", help="YAML files (merged left to right), then key=value overrides")
-    args = parser.parse_args(argv)
-    files = [a for a in args.configs if "=" not in a]
-    overrides = [a for a in args.configs if "=" in a]
-    cfg = load_config(files, overrides)
+def train_one_epoch(
+    model: PoseDiff,
+    loader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    config: Config,
+    epoch: int,
+    step: int
+) -> tuple[float, int]:
+    model.train()
 
-    torch.manual_seed(cfg.train.seed)
-    np.random.seed(cfg.train.seed)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    losses = []
+    start_time = time.time()
+    total_steps = config.train.num_epochs * len(loader)
+
+    for batch in loader:
+        image = (
+            batch['image']
+            .to(model.device, non_blocking=True)
+            .to(memory_format=torch.channels_last)  # batch_size, 3, height, width
+        )
+        keypoints = batch['keypoints'].to(model.device, non_blocking=True)  # batch_size, num_keypoints, 3
+
+        with torch.autocast(model.device, dtype=torch.bfloat16, enabled=config.train.amp):
+            loss = model.compute_loss(image, keypoints)
+
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        scheduler.step()
+
+        losses.append(loss.item())
+        step += 1
+
+        if step % 100 == 0:
+            images_per_second = len(losses) * config.train.batch_size / (time.time() - start_time)
+
+            print(
+                f'epoch {epoch} step {step}/{total_steps} '
+                f'loss {np.mean(losses[-100:]):.4f} {images_per_second:.0f} img/s',
+                flush=True
+            )
+
+    return float(np.mean(losses)), step
+
+
+def eval_one_epoch(model: PoseDiff, dataset: DreamDataset, config: Config) -> dict[str, float]:
+    prediction, ground_truth = run_inference(
+        model,
+        dataset,
+        batch_size=2 * config.train.batch_size,
+        num_workers=config.data.num_workers
+    )
+
+    return evaluate(prediction[:, 0], ground_truth, dataset.intrinsics.numpy().astype(np.float64))
+
+
+def main(config: Config):
+    print(config)
+
+    torch.manual_seed(config.train.seed)
+    np.random.seed(config.train.seed)
+
     torch.backends.cudnn.benchmark = True
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
-    run_dir = cfg.run_dir
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+    run_dir = config.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
-    with open(run_dir / "config.yaml", "w") as f:
-        yaml.safe_dump(to_dict(cfg), f, sort_keys=False)
+    (run_dir / 'config.txt').write_text(str(config))
 
-    root = Path(cfg.data.root).expanduser()
-    train_dir = root / cfg.data.train
-    index = build_index(train_dir, cfg.keypoint_names)
-    tr_idx, va_idx = split_indices(len(index.image_paths), cfg.data.val_fraction, cfg.train.seed)
-    if cfg.data.max_train_frames:
-        tr_idx = tr_idx[: cfg.data.max_train_frames]
-    va_idx = va_idx[: cfg.train.val_samples]
-    mean, std = target_stats(index.keypoints[tr_idx], cfg.data.target_norm)
-    print(f"train frames {len(tr_idx)}  val frames {len(va_idx)}  target mean {mean.round(3)} std {std.round(3)}")
+    # data
+    train_directory = Path(config.data.root).expanduser() / config.data.train_set
+    index = DreamDataset.build_index(train_directory, config.keypoint_names)
 
-    hw = (cfg.data.image_height, cfg.data.image_width)
-    train_ds = DreamDataset(train_dir, cfg.keypoint_names, hw, cfg.data.color_jitter, tr_idx)
-    val_ds = DreamDataset(train_dir, cfg.keypoint_names, hw, 0.0, va_idx)
-    loader = DataLoader(train_ds, cfg.train.batch_size, shuffle=True, drop_last=True,
-                        num_workers=cfg.data.num_workers, pin_memory=True, persistent_workers=True,
-                        prefetch_factor=4)
+    train_indices, val_indices = split_indices(len(index.image_names), config.data.val_fraction, config.train.seed)
+    if config.data.max_train_frames:
+        train_indices = train_indices[:config.data.max_train_frames]
+    val_indices = val_indices[:config.train.val_samples]
 
-    model = PoseDiff(cfg, mean, std).to(device).to(memory_format=torch.channels_last)
-    trunk = list(model.encoder.trunk.parameters())
-    trunk_ids = {id(p) for p in trunk}
-    head = [p for p in model.parameters() if id(p) not in trunk_ids and p.requires_grad]
-    groups = [{"params": head, "lr": cfg.train.lr}]
-    if not cfg.encoder.freeze:
-        groups.append({"params": trunk, "lr": cfg.train.backbone_lr})
-    opt = torch.optim.AdamW(groups, weight_decay=cfg.train.weight_decay)
-    total = cfg.train.epochs * len(loader)
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda(cfg.train.warmup_steps, total))
-    n_params = sum(p.numel() for g in groups for p in g["params"])
-    print(f"trainable parameters: {n_params / 1e6:.2f}M  steps: {total}")
+    target_mean, target_std = compute_target_statistics(index.keypoints[train_indices], config.data.target_norm)
+    print(f'Train frames {len(train_indices)}, val frames {len(val_indices)}, target std {target_std.round(3)}')
 
-    log = open(run_dir / "log.jsonl", "a")
+    image_size = (config.data.image_height, config.data.image_width)
+
+    train_dataset = DreamDataset(
+        train_directory,
+        config.keypoint_names,
+        image_size,
+        config.data.color_jitter,
+        train_indices
+    )
+    val_dataset = DreamDataset(train_directory, config.keypoint_names, image_size, frame_indices=val_indices)
+
+    train_loader = DataLoader(
+        train_dataset,
+        config.train.batch_size,
+        shuffle=True,
+        drop_last=True,
+        num_workers=config.data.num_workers,
+        pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=4
+    )
+
+    # model and optimization
+    model = PoseDiff(config, target_mean, target_std, device).to(memory_format=torch.channels_last)
+
+    optimizer = build_optimizer(model, config)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        warmup_cosine(config.train.warmup_steps, config.train.num_epochs * len(train_loader))
+    )
+
+    num_trainable = sum(
+        parameter.numel()
+        for group
+        in optimizer.param_groups
+        for parameter
+        in group['params']
+    )
+    print(f'Trainable parameters: {num_trainable / 1e6:.2f}M')
+
     step = 0
-    for epoch in range(cfg.train.epochs):
-        model.train()
-        t0, running = time.time(), []
-        for batch in loader:
-            image = batch["image"].to(device, non_blocking=True).to(memory_format=torch.channels_last)
-            kp = batch["keypoints"].to(device, non_blocking=True)
-            with torch.autocast(device, dtype=torch.bfloat16, enabled=cfg.train.amp):
-                loss = model.loss(image, kp)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            sched.step()
-            running.append(loss.item())
-            step += 1
-            if step % 100 == 0:
-                rate = len(running) * cfg.train.batch_size / (time.time() - t0)
-                print(f"ep {epoch} step {step}/{total} loss {np.mean(running[-100:]):.4f} {rate:.0f} img/s", flush=True)
+    with open(run_dir / 'log.jsonl', 'a') as log_file:
+        for epoch in range(config.train.num_epochs):
+            start_time = time.time()
 
-        record = {"epoch": epoch, "step": step, "train_loss": float(np.mean(running)),
-                  "epoch_seconds": time.time() - t0}
-        if (epoch + 1) % cfg.train.eval_every == 0 or epoch + 1 == cfg.train.epochs:
-            pred, gt, K = run_inference(model, val_ds, device, cfg.train.batch_size * 2, cfg.data.num_workers)
-            record["val"] = evaluate(pred[:, 0], gt, K)
-            v = record["val"]
-            print(f"[val] ep {epoch} ADD {v['add_mean_mm']:.1f}mm AUC {v['auc_100mm']:.3f} "
-                  f"|x|{v['abs_x_mm']:.1f} |y|{v['abs_y_mm']:.1f} |z|{v['abs_z_mm']:.1f} "
-                  f"reproj {v['reproj_px']:.2f}px", flush=True)
-        log.write(json.dumps(record) + "\n"); log.flush()
-        torch.save({"model": model.state_dict(), "config": to_dict(cfg), "target_mean": mean,
-                    "target_std": std, "epoch": epoch}, run_dir / "last.pt")
-    print("done")
+            train_loss, step = train_one_epoch(model, train_loader, optimizer, scheduler, config, epoch, step)
+
+            record = {
+                'epoch':         epoch,
+                'step':          step,
+                'train_loss':    train_loss,
+                'epoch_seconds': time.time() - start_time,
+            }
+
+            is_last_epoch = epoch + 1 == config.train.num_epochs
+            if (epoch + 1) % config.train.eval_every == 0 or is_last_epoch:
+                record['val'] = eval_one_epoch(model, val_dataset, config)
+
+                print(
+                    f'[val] epoch {epoch} ADD {record["val"]["add_mean_mm"]:.1f}mm '
+                    f'AUC {record["val"]["auc_100mm"]:.3f} '
+                    f'depth {record["val"]["depth_median_mm"]:.1f}mm '
+                    f'lateral {record["val"]["lateral_median_mm"]:.1f}mm',
+                    flush=True
+                )
+
+            log_file.write(json.dumps(record) + '\n')
+            log_file.flush()
+
+            torch.save({
+                'epoch':       epoch,
+                'model':       model.state_dict(),
+                'optimizer':   optimizer.state_dict(),
+                'scheduler':   scheduler.state_dict(),
+                'config':      config,
+                'target_mean': target_mean,
+                'target_std':  target_std,
+            }, run_dir / 'last.pt')
+
+    print('Done')
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    config = tyro.extras.overridable_config_cli(EXPERIMENTS)
+
+    main(config)

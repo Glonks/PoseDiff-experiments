@@ -29,20 +29,21 @@ What is measured:
 |---|---|
 | `scripts/geometry_floor.py` | Learning-free: bone-length rigidity, and the rigid-shape PnP floor (depth/lateral error ratio under 2D noise with the exact shape known). |
 | Per-axis and ray-decomposed error | Depth error along the camera ray vs perpendicular to it. |
-| `z_excess` | Model depth/lateral ratio divided by the geometric floor. Near 1: depth is as good as 2D accuracy allows. Well above 1: the model is not using shape and scale cues. |
+| `depth_excess` | Model depth/lateral ratio divided by the geometric floor. Near 1: depth is as good as 2D accuracy allows. Well above 1: the model is not using shape and scale cues. |
 | Best-fit ray scale `scale*`, `ADD@scale*` | The perspective size/distance ambiguity: a skeleton right in the image but at the wrong distance. |
 | Bone-length error | Whether predictions respect the fixed morphology. |
 
-Experiments (`configs/exp/`) vary one factor at a time on the same ResNet-50 feature map:
+Experiments (`EXPERIMENTS` in `src/posediff/config.py`) vary one factor at a time on the same ResNet-50
+feature map:
 
 | Experiment | Pooling | Backbone | Head |
 |---|---|---|---|
 | `gap_frozen_diff` (paper) | global average | frozen | DDPM |
 | `gap_ft_diff` | global average | fine-tuned | DDPM |
-| `attn_frozen_diff` | per-keypoint attention + 2D pos. enc. | frozen | DDPM |
-| `attn_ft_diff` | per-keypoint attention + 2D pos. enc. | fine-tuned | DDPM |
+| `attention_frozen_diff` | per-keypoint attention + 2D pos. enc. | frozen | DDPM |
+| `attention_ft_diff` | per-keypoint attention + 2D pos. enc. | fine-tuned | DDPM |
 | `flatten_ft_diff` | none (grid flattened) | fine-tuned | DDPM |
-| `gap_ft_reg`, `attn_ft_reg` | as above | fine-tuned | same U-Net, direct regression |
+| `gap_ft_reg`, `attention_ft_reg` | as above | fine-tuned | same U-Net, direct regression |
 
 Results: see [docs/results.md](docs/results.md).
 
@@ -50,26 +51,28 @@ Results: see [docs/results.md](docs/results.md).
 
 ```
 src/posediff/
-  config.py           typed config, YAML + dotted overrides
-  data/dream.py       DREAM loader (NDDS format), cached index, letterboxing with exact intrinsics
-  models/encoder.py   ResNet trunk + gap / flatten / attn pooling
-  models/unet.py      FiLM-conditioned 1D U-Net
-  models/diffusion.py DDPM (cosine schedule, epsilon prediction)
-  models/posediff.py  the model; diffusion or regression head
-  metrics.py          ADD, AUC, ray decomposition, scale ambiguity, PnP floor
+  config.py                          typed dataclass configs and the experiment presets
+  datasets/dream_dataset.py          DREAM loader (NDDS format), cached index, letterboxing with exact intrinsics
+  models/pose_diff.py                the model, with a diffusion or a regression head
+  models/components/image_encoder.py ResNet trunk with gap / flatten / attention pooling
+  models/components/conditional_unet.py, film_residual_block.py, timestep_embedder.py, ddpm.py
+  metrics.py                         ADD, AUC, ray decomposition, scale ambiguity, PnP floor
   train.py, evaluate.py
-scripts/              download, geometry floor, experiment queue, summary table
-tests/                diffusion math, metrics, model shapes
+scripts/                             download, geometry floor, experiment queue, summary table
+tests/                               diffusion math, metrics, model shapes
 ```
+
+Code style follows `../agents/coding_style.md`.
 
 ## Usage
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
-scripts/download_dream.sh ~/data/dream            # Panda subsets, ~11 GB (needs gdown)
+scripts/download_dream.sh ~/data/dream                    # Panda subsets, ~11 GB (needs gdown)
 pytest
-python scripts/geometry_floor.py ~/data/dream
-python -m posediff.train configs/base.yaml configs/exp/gap_frozen_diff.yaml
-python -m posediff.evaluate runs/gap_frozen_diff/last.pt --max-frames 6000
-python scripts/summarize.py runs
+python scripts/geometry_floor.py
+python -m posediff.train gap_frozen_diff                  # any preset; override fields, e.g. --train.num-epochs 4
+python -m posediff.evaluate --checkpoint runs/gap_frozen_diff/last.pt
+python scripts/summarize.py
+scripts/run_queue.sh gap_frozen_diff gap_ft_diff ...      # train + evaluate several presets in sequence
 ```

@@ -1,3 +1,0 @@
-name: flatten_ft_diff
-encoder: {pooling: flatten, freeze: false}
-head: {kind: diffusion}

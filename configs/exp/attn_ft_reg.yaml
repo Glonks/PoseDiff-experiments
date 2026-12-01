@@ -1,3 +1,0 @@
-name: attn_ft_reg
-encoder: {pooling: attn, freeze: false}
-head: {kind: regression}
