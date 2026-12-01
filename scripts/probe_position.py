@@ -422,7 +422,11 @@ def plot_probe_figure(results: dict[str, dict], path: Path):
     )
 
     probe_axes.set_ylim(0, 1.45 * max(largest_error, mean_baseline))
-    probe_axes.set_xticks(positions, [run_name.replace('_', '\n', 1) for run_name in run_names], fontsize=8)
+    probe_axes.set_xticks(
+        positions,
+        [run_name.removesuffix('_diff').replace('_', '\n') for run_name in run_names],
+        fontsize=8
+    )
     probe_axes.set_ylabel('linear probe 2D keypoint error (px, held out)', color=TEXT_COLOR, fontsize=9)
     probe_axes.set_title('Is 2D position linearly readable from pooled features?', color=TEXT_COLOR, fontsize=10)
     probe_axes.legend(fontsize=7, frameon=False, labelcolor=TEXT_COLOR, loc='upper right')

@@ -38,6 +38,8 @@ Depth error is no larger than lateral error, while a rigid-shape PnP fit with th
 | gap_ft_diff | 0.85 | 25 | 25 | 5.6 |
 | attention_ft_diff | 0.81 | 26 | 26 | 5.7 |
 | flatten_ft_diff | 0.93 | 41 | 26 | 6.1 |
+| gap_frozen_dinov2_diff | 0.15 | 63 | 58 | 1.7 |
+| attention_frozen_dinov2_diff | 0.85 | 63 | 31 | 5.2 |
 
 - **Frozen ImageNet trunk with GAP:** position cannot be read linearly from the pooled features, and the prediction does not move when the robot moves.
   The saliency still lands on the robot, so the model reads the arm's appearance but not where it is.
@@ -78,6 +80,32 @@ The full tables are in `runs/summary.md` and `runs/summary_canonical.md` (`scrip
 Resampling removes the size/distance bias (`scale*` goes to about 1) and cuts real-camera ADD by 3–7 times, with no retraining.
 After resampling, depth and lateral errors are comparable again (`depth_excess` 0.3–0.6).
 What remains is mostly a 2D sim-to-real gap (3–9 px median reprojection error against about 4 px on synthetic data), and it is largest on orb.
+
+## 4. A frozen DINOv2 backbone
+
+Frozen DINOv2 ViT-B/14 with registers. Its patch tokens (a 17 x 23 grid at 238 x 322 input) go through the same pooling options.
+ADD in mm. The real cameras are resampled to the training camera (`--canonical-camera`).
+
+| run | test_dr | test_photo | azure | kinect360 | realsense | orb |
+|---|---|---|---|---|---|---|
+| gap_frozen_diff (ResNet-50) | 354.5 | 347.8 | 424.9 | 494.9 | 574.1 | 645.0 |
+| gap_frozen_dinov2_diff | 329.1 | 318.8 | 391.3 | 492.1 | 472.6 | 488.4 |
+| attention_frozen_diff (ResNet-50) | 141.2 | 123.4 | 189.8 | 324.0 | 273.8 | 333.9 |
+| **attention_frozen_dinov2_diff** | 74.0 | 65.6 | 61.2 | 112.7 | 122.7 | **121.3** |
+| attention_ft_diff (ResNet-50, fine-tuned) | 47.6 | 56.1 | 55.6 | 82.9 | 82.6 | 164.4 |
+| gap_ft_diff (ResNet-50, fine-tuned) | 46.3 | 52.9 | 57.9 | 78.7 | 89.1 | 189.6 |
+| flatten_ft_diff (ResNet-50, fine-tuned) | 42.8 | 47.9 | 53.5 | 79.6 | 92.1 | 147.0 |
+
+- **DINOv2 averaged with GAP is as blind to position as averaged ResNet** (shift slope 0.15, 329 mm). Swapping the backbone does not fix the pooling problem.
+- **Frozen DINOv2 with attention pooling halves the frozen-backbone error** (141 to 74 mm on synthetic), but it is still about 1.6 times worse than a fine-tuned ResNet there.
+  The validation curve was still falling slowly at epoch 8 (78.0 to 77.5 mm).
+- **On real images it transfers better.** Real-to-synthetic ADD ratio: 0.8 to 1.7 for frozen DINOv2, against 1.2 to 3.5 for fine-tuned ResNets.
+  It is the best model on orb (121 mm against 147 to 190 mm), and orb is the set with the largest synthetic-to-real gap.
+  On the other three cameras it is 6 to 40 mm behind, because of its weaker synthetic accuracy.
+- **Cost:** training is no faster (about 180 img/s against 214 for fine-tuning ResNet-50 on the 4060).
+  It would be faster only with cached features, which rules out per-step colour jitter.
+
+DINOv3 (which has 2D RoPE inside the backbone) was not tried: its weights are gated on Hugging Face.
 
 ## Answer to "is Z ill-posed, and is it GAP?"
 
