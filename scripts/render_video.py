@@ -5,6 +5,7 @@ os.environ.setdefault('MUJOCO_GL', 'egl')
 
 import tyro
 import torch
+import tempfile
 import subprocess
 import numpy as np
 import matplotlib
@@ -67,8 +68,9 @@ class Config:
     panda_model:      str   = '~/assets/mujoco_menagerie/franka_emika_panda/panda.xml'
     image_scale:      int   = 2  # the network input is small, so the image panel is drawn this many times larger
     panel_size:       int   = 480  # pixels of each 3D panel
-    gif_seconds:      float = 10.0  # also write a GIF of the first seconds, 0 for none
-    gif_width:        int   = 720
+    preview_seconds:  float = 10.0  # also write an animated WebP of the first seconds (for READMEs), 0 for none
+    preview_fps:      int   = 15
+    preview_quality:  int   = 70
 
 
 @dataclass
@@ -348,22 +350,29 @@ def add_joint_panels(figure: plt.Figure, cell, view: View, fps: int) -> list:
     return cursors
 
 
-def write_gif(video_path: Path, seconds: float, width: int):
-    palette_filter = (
-        f'fps=12,scale={width}:-1:flags=lanczos,'
-        'split[frames][copy];[copy]palettegen=max_colors=128[palette];[frames][palette]paletteuse'
-    )
+def write_preview(video_path: Path, seconds: float, fps: int, quality: int):
+    # animated WebP keeps the full resolution and colours where a GIF of the same size cannot; needs img2webp (libwebp)
+    with tempfile.TemporaryDirectory() as frames_dir:
+        subprocess.run(
+            [
+                'ffmpeg', '-y', '-loglevel', 'error',
+                '-t', str(seconds),
+                '-i', str(video_path),
+                '-vf', f'fps={fps}',
+                f'{frames_dir}/%04d.png',
+            ],
+            check=True
+        )
 
-    subprocess.run(
-        [
-            'ffmpeg', '-y', '-loglevel', 'error',
-            '-t', str(seconds),
-            '-i', str(video_path),
-            '-vf', palette_filter,
-            str(video_path.with_suffix('.gif')),
-        ],
-        check=True
-    )
+        frame_paths = sorted(str(path) for path in Path(frames_dir).glob('*.png'))
+        subprocess.run(
+            [
+                'img2webp', '-loop', '0', '-lossy', '-q', str(quality), '-m', '4', '-d', str(round(1000 / fps)),
+                *frame_paths,
+                '-o', str(video_path.with_suffix('.webp')),
+            ],
+            check=True
+        )
 
 
 def main(config: Config):
@@ -447,9 +456,9 @@ def main(config: Config):
 
     print(f'Wrote {output_path} ({num_frames} frames)')
 
-    if config.gif_seconds > 0:
-        write_gif(output_path, config.gif_seconds, config.gif_width)
-        print(f'Wrote {output_path.with_suffix(".gif")}')
+    if config.preview_seconds > 0:
+        write_preview(output_path, config.preview_seconds, config.preview_fps, config.preview_quality)
+        print(f'Wrote {output_path.with_suffix(".webp")}')
 
 
 if __name__ == '__main__':

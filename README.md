@@ -12,7 +12,7 @@ comparison against baselines that were trained on synthetic data and tested sim-
 PoseDiff trained on the real test distribution. This repository therefore trains only on DREAM's
 synthetic training set and evaluates on the held-out synthetic test sets and the four real sets.
 
-![RealSense, as captured and resampled to the training camera](docs/videos/realsense_captured_vs_resampled.gif)
+![RealSense, as captured and resampled to the training camera](docs/videos/realsense_captured_vs_resampled.webp)
 
 The best model (DINOv2 with its last 4 blocks trained, predicting joint angles and the camera pose) on a real RealSense
 sequence. The predicted arm is in orange. As captured, it sits about half a metre too close to the camera: its sideways
