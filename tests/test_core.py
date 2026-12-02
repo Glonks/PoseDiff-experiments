@@ -10,8 +10,9 @@ from hydra import compose, initialize_config_dir
 
 from posediff.models import PoseDiff
 from posediff.datasets import DreamDataset
-from posediff.models.components import DDPM
-from posediff.config import Config, EncoderConfig, HeadConfig, DataConfig, register_configs
+from posediff.models.components import DDPM, KinematicOutput
+from posediff.kinematics import PandaKinematics, rotation_from_6d, rotation_angle
+from posediff.config import Config, EncoderConfig, HeadConfig, DataConfig, KEYPOINT_NAMES, register_configs
 from posediff.metrics import (
     project,
     evaluate,
@@ -102,18 +103,20 @@ def test_distance_metrics():
 
 @pytest.mark.parametrize('pooling', ['gap', 'flatten', 'attention'])
 @pytest.mark.parametrize('kind', ['diffusion', 'regression'])
-def test_model_shapes(pooling: str, kind: str):
+@pytest.mark.parametrize('output', ['keypoints', 'kinematics'])
+def test_model_shapes(pooling: str, kind: str, output: str):
     config = Config(
         data=DataConfig(image_height=64, image_width=96),
         encoder=EncoderConfig(backbone='resnet18', pretrained=False, pooling=pooling),  # type: ignore
-        head=HeadConfig(kind=kind, num_timesteps=5)  # type: ignore
+        head=HeadConfig(kind=kind, output=output, num_timesteps=5)  # type: ignore
     )
-    model = PoseDiff(config, np.zeros(3), np.ones(3))
+    target_dim = 21 if output == 'keypoints' else 16
+    model = PoseDiff(config, np.zeros(target_dim), np.ones(target_dim))
 
     image = torch.randn(2, 3, 64, 96)
-    keypoints = torch.randn(2, 7, 3)
+    keypoints = random_skeletons(num_frames=2).astype(np.float32)
 
-    model.compute_loss(image, keypoints).backward()
+    model.compute_loss(image, torch.as_tensor(keypoints), torch.randn(2, 7)).backward()
 
     model.eval()
     prediction = model.predict(model.features(image), num_samples=3)
@@ -128,13 +131,13 @@ def test_dino_trunk_shapes(pooling: str):
         encoder=EncoderConfig(backbone='dinov2_vitb14_reg', pretrained=False, pooling=pooling),  # type: ignore
         head=HeadConfig(num_timesteps=5)
     )
-    model = PoseDiff(config, np.zeros(3), np.ones(3))
+    model = PoseDiff(config, np.zeros(21), np.ones(21))
 
     image = torch.randn(2, 3, 56, 84)
 
     assert model.encoder.trunk(image).shape == (2, 32, 4, 6)
 
-    model.compute_loss(image, torch.randn(2, 7, 3)).backward()
+    model.compute_loss(image, torch.randn(2, 7, 3), torch.randn(2, 7)).backward()
 
 
 def test_dino_last_blocks_train_and_the_rest_stays_frozen():
@@ -142,10 +145,10 @@ def test_dino_last_blocks_train_and_the_rest_stays_frozen():
         data=DataConfig(image_height=56, image_width=84),
         encoder=EncoderConfig(backbone='dinov2_vitb14_reg', pretrained=False, trainable_blocks=1)
     )
-    model = PoseDiff(config, np.zeros(3), np.ones(3))
+    model = PoseDiff(config, np.zeros(21), np.ones(21))
     dino = model.encoder.trunk.model
 
-    model.compute_loss(torch.randn(2, 3, 56, 84), torch.randn(2, 7, 3)).backward()
+    model.compute_loss(torch.randn(2, 3, 56, 84), torch.randn(2, 7, 3), torch.randn(2, 7)).backward()
 
     assert all(parameter.grad is not None for parameter in dino.encoder.layer[-1].parameters())
     assert all(parameter.grad is None for parameter in dino.embeddings.parameters())
@@ -163,6 +166,7 @@ def test_experiment_configs_compose(experiment: str):
     assert config.encoder.pooling.value == experiment.split('_')[0]
     assert config.encoder.freeze == ('_frozen_' in experiment)
     assert config.head.kind.value == ('regression' if experiment.endswith('_reg') else 'diffusion')
+    assert config.head.output.value == ('kinematics' if '_kin_' in experiment else 'keypoints')
 
 
 @pytest.mark.parametrize('override', ['encoder.pooling=atention', 'encoder.poolng=gap', 'train.num_epochs=many'])
@@ -186,6 +190,9 @@ def write_fake_capture(directory: Path, raw_intrinsics: np.ndarray, keypoints: n
         }],
     }
     annotation = {
+        'sim_state': {
+            'joints': [{'name': f'panda_joint{index}', 'position': 0.1 * index} for index in range(1, 8)],
+        },
         'objects': [{
             'keypoints': [
                 {
@@ -246,3 +253,48 @@ def test_resampling_keeps_projections_consistent(tmp_path: Path, target_focal: f
         # a shorter focal shrinks the white image inside a black border, a longer one fills the input
         white_fraction = (sample['image'][0] > 0).float().mean().item()
         assert white_fraction < 0.5 if target_focal == 160.0 else white_fraction == 1.0
+
+
+# realsense frame 000000 of DREAM's panda-3cam_realsense: joint angles and camera-frame keypoints
+REAL_FRAME_JOINT_ANGLES = [0.020021, -0.963938, -0.067005, -2.798416, -0.047003, 1.928923, 0.913209]
+REAL_FRAME_KEYPOINTS = [
+    [0.197873, 0.43385, 1.398653],
+    [0.179715, 0.108444, 1.330312],
+    [0.380984, -0.109896, 1.438359],
+    [0.335921, -0.169086, 1.402692],
+    [0.010271, -0.086852, 1.199095],
+    [-0.062766, -0.080975, 1.15036],
+    [-0.06468, 0.02486, 1.165993],
+]
+
+
+def test_forward_kinematics_matches_dream():
+    output = KinematicOutput(KEYPOINT_NAMES)
+    joint_angles = torch.tensor([REAL_FRAME_JOINT_ANGLES])
+    keypoints = torch.tensor([REAL_FRAME_KEYPOINTS])
+
+    # the rigid fit of the forward kinematics reproduces the annotation to well under a millimetre
+    reconstruction = output.decode(output.encode(keypoints, joint_angles))
+
+    torch.testing.assert_close(reconstruction, keypoints, atol=1e-4, rtol=0)
+
+
+def test_kinematic_output_round_trip():
+    output = KinematicOutput(KEYPOINT_NAMES)
+    generator = torch.Generator().manual_seed(0)
+
+    joint_angles = torch.rand(8, 7, generator=generator) * 2 - 1
+    rotation = rotation_from_6d(torch.randn(8, 6, generator=generator))
+    translation = torch.randn(8, 3, generator=generator) + torch.tensor([0.0, 0.0, 1.5])
+
+    keypoints = PandaKinematics(KEYPOINT_NAMES)(joint_angles) @ rotation.transpose(1, 2) + translation[:, None]
+
+    vectors = output.encode(keypoints, joint_angles)
+    recovered_angles, recovered_rotation, recovered_translation = output.split(vectors)
+
+    torch.testing.assert_close(recovered_angles, joint_angles)
+    torch.testing.assert_close(recovered_translation, translation, atol=1e-5, rtol=0)
+    assert rotation_angle(recovered_rotation, rotation).max() < 1e-3
+
+    mean, std = output.statistics(keypoints.numpy(), joint_angles.numpy(), 'isotropic')
+    assert mean.shape == std.shape == (16,)

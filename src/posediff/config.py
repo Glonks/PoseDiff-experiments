@@ -18,6 +18,11 @@ class HeadKind(str, Enum):
     regression = 'regression'
 
 
+class PoseOutput(str, Enum):
+    keypoints  = 'keypoints'   # 3 free coordinates per keypoint in the camera frame (the paper)
+    kinematics = 'kinematics'  # joint angles and base pose; keypoints by forward kinematics, so the arm is always valid
+
+
 class TargetNorm(str, Enum):
     isotropic = 'isotropic'  # per-axis mean and one shared std, so metres weigh the same on every axis
     axis      = 'axis'       # per-axis std, which re-weights the loss per axis
@@ -74,6 +79,7 @@ class EncoderConfig:
 @dataclass
 class HeadConfig:
     kind:          HeadKind        = HeadKind.diffusion
+    output:        PoseOutput      = PoseOutput.keypoints
     condition_dim: int             = 512
     timestep_dim:  int             = 128
     hidden_dims:   list[int]       = field(default_factory=lambda: [128, 256, 512])

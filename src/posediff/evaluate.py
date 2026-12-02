@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from torch.utils.data import DataLoader
 
 from .models import PoseDiff
+from .kinematics import rotation_angle
+from .models.components import KinematicOutput
 from .metrics import evaluate
 from .datasets import DreamDataset
 
@@ -33,14 +35,14 @@ def run_inference(
     num_workers: int = 8,
     num_samples: int = 1,
     seed: int = 0
-) -> tuple[np.ndarray, np.ndarray]:
+) -> dict[str, np.ndarray]:
     was_training = model.training
     model.eval()
 
     generator = torch.Generator(device=model.device).manual_seed(seed)
     loader = DataLoader(dataset, batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
 
-    predictions, ground_truths = [], []
+    results = {key: [] for key in ('prediction', 'vectors', 'ground_truth', 'joint_angles')}
     for batch in loader:
         image = (
             batch['image']
@@ -52,17 +54,52 @@ def run_inference(
             features = model.features(image)
 
         # sampling runs in fp32: the denoising loop is cheap and precision matters at the end
-        prediction = model.predict(features.float(), num_samples, generator)  # batch_size, num_samples, num_keypoints, 3
+        vectors = model.sample_vectors(features.float(), num_samples, generator)  # batch_size, num_samples, target_dim
 
-        predictions.append(prediction.cpu().numpy())
-        ground_truths.append(batch['keypoints'].numpy())
+        results['vectors'].append(vectors.cpu().numpy())
+        keypoints = model.output.decode(vectors)  # batch_size, num_samples, num_keypoints, 3
+
+        results['prediction'].append(keypoints.cpu().numpy())
+        results['ground_truth'].append(batch['keypoints'].numpy())
+        results['joint_angles'].append(batch['joint_angles'].numpy())
 
     model.train(was_training)
 
-    return (
-        np.concatenate(predictions).astype(np.float64),
-        np.concatenate(ground_truths).astype(np.float64)
+    return {
+        key: np.concatenate(values).astype(np.float64)
+        for key, values
+        in results.items()
+    }
+
+
+def kinematic_metrics(
+    model: PoseDiff,
+    vectors: np.ndarray,
+    ground_truth: np.ndarray,
+    joint_angles: np.ndarray
+) -> dict[str, float]:
+    """Joint angle and base pose errors of a kinematic output; vectors are num_frames, target_dim"""
+    if not isinstance(model.output, KinematicOutput):
+        return {}
+
+    predicted_angles, predicted_rotation, predicted_translation = model.output.split(torch.as_tensor(vectors).float())
+    _, true_rotation, true_translation = model.output.split(
+        model.output.encode(torch.as_tensor(ground_truth).float(), torch.as_tensor(joint_angles).float())
     )
+
+    angle_errors = np.degrees(np.abs(predicted_angles.numpy() - joint_angles)).mean(axis=0)  # 7
+
+    rotation_errors = rotation_angle(predicted_rotation, true_rotation)  # num_frames, radians
+    translation_errors = (predicted_translation - true_translation).norm(dim=-1)  # num_frames, metres
+
+    metrics = {f'joint{index + 1}_error_deg': float(error) for index, error in enumerate(angle_errors)}
+    metrics.update({
+        'joint_error_mean_deg':       float(angle_errors.mean()),
+        'base_rotation_median_deg':   float(np.degrees(rotation_errors.median().item())),
+        'base_translation_median_mm': float(translation_errors.median().item() * 1000),
+    })
+
+    return metrics
 
 
 def spearman_correlation(first: np.ndarray, second: np.ndarray) -> float:
@@ -132,16 +169,18 @@ def main(config: Config):
                 .astype(int)
             )
 
-        prediction, ground_truth = run_inference(
+        results = run_inference(
             model,
             dataset,
             config.batch_size,
             model_config.data.num_workers,
             config.num_samples
         )
+        prediction, ground_truth = results['prediction'], results['ground_truth']
         intrinsics = dataset.intrinsics.numpy().astype(np.float64)
 
         metrics = evaluate(prediction[:, 0], ground_truth, intrinsics)
+        metrics.update(kinematic_metrics(model, results['vectors'][:, 0], ground_truth, results['joint_angles']))
         metrics['focal_px_network_input'] = float(intrinsics[0, 0])
 
         if config.num_samples > 1:
@@ -156,6 +195,8 @@ def main(config: Config):
             output_dir / f'{file_stem}.npz',
             prediction=prediction.astype(np.float32),
             ground_truth=ground_truth.astype(np.float32),
+            vectors=results['vectors'].astype(np.float32),
+            joint_angles=results['joint_angles'].astype(np.float32),
             intrinsics=intrinsics,
             frame_indices=dataset.frame_indices
         )

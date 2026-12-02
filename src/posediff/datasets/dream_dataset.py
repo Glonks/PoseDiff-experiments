@@ -18,11 +18,12 @@ IMAGENET_STD  = (0.229, 0.224, 0.225)
 
 @dataclass
 class FrameIndex:
-    image_names: list[str]
-    keypoints:   np.ndarray       # num_frames, num_keypoints, 3 (metres, camera frame)
-    projections: np.ndarray       # num_frames, num_keypoints, 2 (pixels, raw image)
-    intrinsics:  np.ndarray       # 3, 3 (raw image)
-    raw_size:    tuple[int, int]  # width, height
+    image_names:  list[str]
+    keypoints:    np.ndarray       # num_frames, num_keypoints, 3 (metres, camera frame)
+    projections:  np.ndarray       # num_frames, num_keypoints, 2 (pixels, raw image)
+    joint_angles: np.ndarray       # num_frames, 7 (radians, panda_joint1 to panda_joint7)
+    intrinsics:   np.ndarray       # 3, 3 (raw image)
+    raw_size:     tuple[int, int]  # width, height
 
 
 class DreamDataset(Dataset):
@@ -101,11 +102,12 @@ class DreamDataset(Dataset):
         if cache_path.exists():
             cache = np.load(cache_path, allow_pickle=False)
 
-            if 'image_names' in cache.files and list(cache['names']) == keypoint_names:
+            if 'joint_angles' in cache.files and list(cache['names']) == keypoint_names:
                 return FrameIndex(
                     list(cache['image_names']),
                     cache['keypoints'],
                     cache['projections'],
+                    cache['joint_angles'],
                     cache['intrinsics'],
                     tuple(int(value) for value in cache['raw_size'])  # type: ignore
                 )
@@ -115,7 +117,7 @@ class DreamDataset(Dataset):
         # synthetic NDDS data is in centimetres, the real captures are in metres
         unit_scale = 0.01 if 'synth' in directory.name else 1.0
 
-        image_names, keypoints, projections = [], [], []
+        image_names, keypoints, projections, joint_angles = [], [], [], []
         for annotation_path in sorted(directory.glob('[!_]*.json')):
             frame_id = annotation_path.name.removesuffix('.json')
 
@@ -142,7 +144,15 @@ class DreamDataset(Dataset):
             if not all(name in keypoints_by_name for name in keypoint_names):
                 continue
 
+            # synthetic captures prefix joint names with the robot's scene path
+            positions_by_joint = {
+                joint['name'].split('/')[-1]: joint['position']
+                for joint
+                in annotation['sim_state']['joints']
+            }
+
             image_names.append(image_path.name)
+            joint_angles.append([positions_by_joint[f'panda_joint{index}'] for index in range(1, 8)])
             keypoints.append([keypoints_by_name[name]['location'] for name in keypoint_names])
             projections.append([keypoints_by_name[name]['projected_location'] for name in keypoint_names])
 
@@ -150,6 +160,7 @@ class DreamDataset(Dataset):
             image_names,
             np.asarray(keypoints, dtype=np.float64) * unit_scale,
             np.asarray(projections, dtype=np.float64),
+            np.asarray(joint_angles, dtype=np.float64),
             intrinsics,
             raw_size
         )
@@ -182,6 +193,7 @@ class DreamDataset(Dataset):
                 image_names=np.array(index.image_names),
                 keypoints=index.keypoints,
                 projections=index.projections,
+                joint_angles=index.joint_angles,
                 intrinsics=index.intrinsics,
                 raw_size=np.array(index.raw_size),
                 names=np.array(keypoint_names)
@@ -217,11 +229,12 @@ class DreamDataset(Dataset):
         )
 
         return {
-            'image':       image,                                                                   # 3, height, width
-            'keypoints':   torch.tensor(self.index.keypoints[frame_index], dtype=torch.float32),   # num_keypoints, 3
-            'projections': torch.tensor(projections, dtype=torch.float32),                         # num_keypoints, 2
-            'intrinsics':  self.intrinsics,
-            'frame_index': frame_index,
+            'image':        image,                                                                   # 3, height, width
+            'keypoints':    torch.tensor(self.index.keypoints[frame_index], dtype=torch.float32),     # num_keypoints, 3
+            'projections':  torch.tensor(projections, dtype=torch.float32),                          # num_keypoints, 2
+            'joint_angles': torch.tensor(self.index.joint_angles[frame_index], dtype=torch.float32),  # 7
+            'intrinsics':   self.intrinsics,
+            'frame_index':  frame_index,
         }
 
     def _resample(self, image: torch.Tensor) -> torch.Tensor:
@@ -248,16 +261,3 @@ def split_indices(num_frames: int, val_fraction: float, seed: int = 0) -> tuple[
     num_val = int(round(num_frames * val_fraction))
 
     return np.sort(permutation[num_val:]), np.sort(permutation[:num_val])
-
-
-def compute_target_statistics(keypoints: np.ndarray, mode: str = 'isotropic') -> tuple[np.ndarray, np.ndarray]:
-    if mode not in {'isotropic', 'axis'}:
-        raise ValueError(f'Unknown target normalization {mode}')
-
-    points = keypoints.reshape(-1, 3)
-    mean, std = points.mean(axis=0), points.std(axis=0)
-
-    if mode == 'isotropic':
-        std = np.full(3, np.sqrt((std ** 2).mean()))
-
-    return mean, std

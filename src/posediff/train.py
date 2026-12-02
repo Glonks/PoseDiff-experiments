@@ -10,11 +10,11 @@ from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import DataLoader
 from hydra.core.hydra_config import HydraConfig
 
-from .models import PoseDiff
+from .models import PoseDiff, build_pose_output
 from .metrics import evaluate
-from .evaluate import run_inference
+from .evaluate import run_inference, kinematic_metrics
 from .config import Config, register_configs
-from .datasets import DreamDataset, split_indices, compute_target_statistics
+from .datasets import DreamDataset, split_indices
 
 
 def warmup_cosine(warmup_steps: int, total_steps: int):
@@ -72,9 +72,10 @@ def train_one_epoch(
             .to(memory_format=torch.channels_last)  # batch_size, 3, height, width
         )
         keypoints = batch['keypoints'].to(model.device, non_blocking=True)  # batch_size, num_keypoints, 3
+        joint_angles = batch['joint_angles'].to(model.device, non_blocking=True)  # batch_size, 7
 
         with torch.autocast(model.device, dtype=torch.bfloat16, enabled=config.train.amp):
-            loss = model.compute_loss(image, keypoints)
+            loss = model.compute_loss(image, keypoints, joint_angles)
 
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
@@ -98,14 +99,19 @@ def train_one_epoch(
 
 
 def eval_one_epoch(model: PoseDiff, dataset: DreamDataset, config: Config) -> dict[str, float]:
-    prediction, ground_truth = run_inference(
+    results = run_inference(
         model,
         dataset,
         batch_size=2 * config.train.batch_size,
         num_workers=config.data.num_workers
     )
 
-    return evaluate(prediction[:, 0], ground_truth, dataset.intrinsics.numpy().astype(np.float64))
+    prediction, ground_truth = results['prediction'][:, 0], results['ground_truth']
+
+    metrics = evaluate(prediction, ground_truth, dataset.intrinsics.numpy().astype(np.float64))
+    metrics.update(kinematic_metrics(model, results['vectors'][:, 0], ground_truth, results['joint_angles']))
+
+    return metrics
 
 
 def main(config: Config, run_dir: Path):
@@ -131,7 +137,11 @@ def main(config: Config, run_dir: Path):
         train_indices = train_indices[:config.data.max_train_frames]
     val_indices = val_indices[:config.train.val_samples]
 
-    target_mean, target_std = compute_target_statistics(index.keypoints[train_indices], config.data.target_norm)
+    target_mean, target_std = build_pose_output(config).statistics(
+        index.keypoints[train_indices],
+        index.joint_angles[train_indices],
+        config.data.target_norm
+    )
     print(f'Train frames {len(train_indices)}, val frames {len(val_indices)}, target std {target_std.round(3)}')
 
     image_size = (config.data.image_height, config.data.image_width)
@@ -196,7 +206,14 @@ def main(config: Config, run_dir: Path):
                     f'[val] epoch {epoch} ADD {record["val"]["add_mean_mm"]:.1f}mm '
                     f'AUC {record["val"]["auc_100mm"]:.3f} '
                     f'depth {record["val"]["depth_median_mm"]:.1f}mm '
-                    f'lateral {record["val"]["lateral_median_mm"]:.1f}mm',
+                    f'lateral {record["val"]["lateral_median_mm"]:.1f}mm' +
+                    (
+                        f' joints {record["val"]["joint_error_mean_deg"]:.1f}deg '
+                        f'base {record["val"]["base_rotation_median_deg"]:.1f}deg '
+                        f'{record["val"]["base_translation_median_mm"]:.1f}mm'
+                        if 'joint_error_mean_deg' in record['val']
+                        else ''
+                    ),
                     flush=True
                 )
 
