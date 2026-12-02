@@ -1,4 +1,4 @@
-# PoseDiff, re-examined
+# PoseDiff Experiments
 
 A re-implementation of
 [PoseDiff](docs/PoseDiff_arXiv2509.24591v1.pdf) (arXiv 2509.24591), a conditional diffusion model that
