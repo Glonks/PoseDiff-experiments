@@ -90,6 +90,8 @@ The data is read from `~/data/dream`. Elsewhere, add `data.root=<path>` to the t
 
 ### Train
 
+Experiments are in `configs/experiment/`; each run goes to `runs/<experiment>/`.
+
 ```bash
 # the best model: DINOv2 (last 4 blocks trained), joint angles and camera pose, regression
 python -m posediff.train experiment=attention_frozen_dinov2_top4_kin_fk_window_reg
