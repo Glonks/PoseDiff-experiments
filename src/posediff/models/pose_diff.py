@@ -111,18 +111,49 @@ class PoseDiff(nn.Module):
 
         if self.kind == 'regression':
             timesteps = torch.zeros(len(x0), dtype=torch.long, device=x0.device)
+            predicted_x0 = self.denoise(torch.zeros_like(x0), timesteps, features)
 
-            return F.mse_loss(self.denoise(torch.zeros_like(x0), timesteps, features), x0)
+            loss = F.mse_loss(predicted_x0, x0)
+            keypoint_weights = torch.ones(len(x0), device=x0.device)
 
-        features = features.repeat_interleave(self.noise_samples, dim=0)
-        x0 = x0.repeat_interleave(self.noise_samples, dim=0)  # batch_size * noise_samples, target_dim
+        else:
+            features = features.repeat_interleave(self.noise_samples, dim=0)
+            x0 = x0.repeat_interleave(self.noise_samples, dim=0)  # batch_size * noise_samples, target_dim
+            keypoints = keypoints.repeat_interleave(self.noise_samples, dim=0)
 
-        timesteps = torch.randint(0, self.ddpm.num_timesteps, (len(x0),), device=x0.device)
-        noise = torch.randn_like(x0)
+            timesteps = torch.randint(0, self.ddpm.num_timesteps, (len(x0),), device=x0.device)
+            noise = torch.randn_like(x0)
+            noisy_x0 = self.ddpm.add_noise(x0, timesteps, noise)
 
-        predicted_noise = self.denoise(self.ddpm.add_noise(x0, timesteps, noise), timesteps, features)
+            predicted_noise = self.denoise(noisy_x0, timesteps, features)
 
-        return F.mse_loss(predicted_noise, noise)
+            loss = F.mse_loss(predicted_noise, noise)
+            predicted_x0 = self.ddpm.predict_x0(noisy_x0, timesteps, predicted_noise)
+            # the clean-pose estimate is only meaningful at low noise, so weight it by the signal fraction
+            keypoint_weights = self.ddpm.sqrt_alphas_cumprod[timesteps] ** 2
+
+        if self.config.head.keypoint_loss_weight > 0:
+            loss = loss + self.config.head.keypoint_loss_weight * self.keypoint_loss(
+                predicted_x0,
+                keypoints,
+                keypoint_weights
+            )
+
+        return loss
+
+    def keypoint_loss(self, predicted_x0: torch.Tensor, keypoints: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+        """Squared keypoint error of the predicted pose, in units of head.keypoint_loss_scale"""
+        # for a kinematic output this scores each joint by how far it moves the arm, not by its angle
+        predicted_keypoints = self.output.decode(self.denormalize(predicted_x0.float()))  # batch_size, num_keypoints, 3
+
+        errors = (
+            ((predicted_keypoints - keypoints.float()) / self.config.head.keypoint_loss_scale)
+            .pow(2)
+            .sum(dim=-1)
+            .mean(dim=-1)  # batch_size
+        )
+
+        return (weights * errors).mean()
 
     def sample_vectors(
         self,

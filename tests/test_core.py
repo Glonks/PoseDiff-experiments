@@ -118,6 +118,9 @@ def test_model_shapes(pooling: str, kind: str, output: str):
 
     model.compute_loss(image, torch.as_tensor(keypoints), torch.randn(2, 7)).backward()
 
+    model.config.head.keypoint_loss_weight = 1.0
+    model.compute_loss(image, torch.as_tensor(keypoints), torch.randn(2, 7)).backward()
+
     model.eval()
     prediction = model.predict(model.features(image), num_samples=3)
 

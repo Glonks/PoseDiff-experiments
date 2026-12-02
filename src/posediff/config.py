@@ -78,16 +78,19 @@ class EncoderConfig:
 
 @dataclass
 class HeadConfig:
-    kind:          HeadKind        = HeadKind.diffusion
-    output:        PoseOutput      = PoseOutput.keypoints
-    condition_dim: int             = 512
-    timestep_dim:  int             = 128
-    hidden_dims:   list[int]       = field(default_factory=lambda: [128, 256, 512])
-    num_timesteps: int             = 100
+    kind:                 HeadKind        = HeadKind.diffusion
+    output:               PoseOutput      = PoseOutput.keypoints
+    condition_dim:        int             = 512
+    timestep_dim:         int             = 128
+    hidden_dims:          list[int]       = field(default_factory=lambda: [128, 256, 512])
+    num_timesteps:        int             = 100
     # targets are standardized, so this is in units of std
-    clip_x0:       Optional[float] = 5.0
+    clip_x0:              Optional[float] = 5.0
     # noisy copies per image per step, cheap because the head is tiny next to the backbone
-    noise_samples: int             = 4
+    noise_samples:        int             = 4
+    # extra loss on the keypoints of the predicted pose (after forward kinematics for a kinematic output)
+    keypoint_loss_weight: float           = 0.0
+    keypoint_loss_scale:  float           = 0.1  # metres per unit of keypoint loss
 
 
 @dataclass
