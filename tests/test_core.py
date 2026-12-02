@@ -9,6 +9,7 @@ from omegaconf import OmegaConf
 from hydra import compose, initialize_config_dir
 
 from posediff.models import PoseDiff
+from posediff.evaluate import wrap_angle
 from posediff.datasets import DreamDataset
 from posediff.models.components import DDPM, KinematicOutput
 from posediff.kinematics import PandaKinematics, rotation_from_6d, rotation_angle
@@ -325,3 +326,9 @@ def test_kinematic_output_round_trip():
 
     mean, std = output.statistics(keypoints.numpy(), joint_angles.numpy(), 'isotropic')
     assert mean.shape == std.shape == (16,)
+
+
+def test_wrap_angle_treats_a_full_turn_as_no_error():
+    angles = np.array([0.1, 2 * np.pi + 0.1, -2 * np.pi - 0.1, np.pi - 0.1])
+
+    np.testing.assert_allclose(wrap_angle(angles), [0.1, 0.1, -0.1, np.pi - 0.1])

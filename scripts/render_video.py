@@ -14,15 +14,16 @@ from matplotlib.animation import FFMpegWriter
 
 from posediff.models import PoseDiff
 from posediff.metrics import project
-from posediff.evaluate import run_inference
+from posediff.evaluate import run_inference, wrap_angle
 from posediff.datasets import DreamDataset
 from posediff.models.components import KinematicOutput
 from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 
 # A clip of ground truth against prediction on a contiguous stretch of a (real) sequence, one row per view:
 #   image:    the network input with the true skeleton (white) and the predicted one (orange) drawn on it
-#   top-down: the same skeletons seen from above (camera x against depth), where a depth error shows;
-#             in the image it hides, because a skeleton slid along the camera rays projects to the same pixels
+#   3D:       the same skeletons and the camera in 3D, the viewpoint swinging slowly so depth reads;
+#             a depth error hides in the image, because a skeleton slid along the camera rays projects
+#             to the same pixels
 #   joints:   true and predicted joint angles over the clip, for a kinematic output
 # With compare_captured, a first row shows the image as captured and the second resampled to the training camera.
 
@@ -119,14 +120,38 @@ def network_image(dataset: DreamDataset, item: int) -> np.ndarray:
     )
 
 
-def top_down_limits(view: View) -> tuple[tuple[float, float], tuple[float, float]]:
-    points = np.concatenate([view.ground_truth, view.prediction[:, 0]])  # 2 * num_frames, num_keypoints, 3
+def to_plot_frame(points: np.ndarray) -> np.ndarray:
+    """Camera frame (x right, y down, z forward) to plot axes (x right, depth, up)"""
+    return np.stack([points[..., 0], points[..., 2], -points[..., 1]], axis=-1)
 
-    low = np.percentile(points.reshape(-1, 3), 1, axis=0)
-    high = np.percentile(points.reshape(-1, 3), 99, axis=0)
-    margin = 0.1
 
-    return (low[0] - margin, high[0] + margin), (0.0, high[2] + margin)
+def plot_limits(view: View) -> tuple[np.ndarray, np.ndarray]:
+    points = to_plot_frame(
+        np.concatenate([view.ground_truth, view.prediction[:, 0]])  # 2 * num_frames, num_keypoints, 3
+        .reshape(-1, 3)
+    )
+
+    low = np.percentile(points, 1, axis=0) - 0.1
+    high = np.percentile(points, 99, axis=0) + 0.1
+    low[1] = 0.0  # keep the camera in view
+
+    return low, high
+
+
+def camera_frustum(intrinsics: np.ndarray, image_size: tuple[int, int], depth: float = 0.25) -> np.ndarray:
+    """Line strip of the camera's viewing pyramid in plot axes"""
+    height, width = image_size
+    corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64)
+
+    rays = np.concatenate([
+        (corners - intrinsics[:2, 2]) / intrinsics[[0, 1], [0, 1]],
+        np.ones((4, 1)),
+    ], axis=1) * depth  # 4, 3
+
+    apex = np.zeros(3)
+    strip = [apex, rays[0], rays[1], apex, rays[2], rays[3], apex, rays[0], rays[3], rays[2], rays[1]]
+
+    return to_plot_frame(np.array(strip))
 
 
 def style_axes(axes: plt.Axes):
@@ -147,10 +172,11 @@ def main(config: Config):
     num_frames = len(views[-1].ground_truth)
     num_rows = len(views)
 
-    figure = plt.figure(figsize=(12.8, 3.6 * num_rows if num_rows > 1 else 4.2), dpi=100)
-    grid = figure.add_gridspec(num_rows, 3, width_ratios=[1.35, 0.9, 1.1] if joint_view else [1.35, 0.9, 0.01])
+    figure = plt.figure(figsize=(12.8, 4.0 * num_rows if num_rows > 1 else 4.8), dpi=100)
+    grid = figure.add_gridspec(num_rows, 3, width_ratios=[1.2, 1.3, 1.0] if joint_view else [1.2, 1.3, 0.01])
 
     artists = []
+    all_space_axes = []
     for row_index, view in enumerate(views):
         image_axes = figure.add_subplot(grid[row_index, 0])
         image_axes.set_axis_off()
@@ -166,34 +192,51 @@ def main(config: Config):
         truth_line, = image_axes.plot([], [], color=OVERLAY_TRUTH, linewidth=2.5, marker='o', markersize=3)
         prediction_line, = image_axes.plot([], [], color=PREDICTION_COLOR, linewidth=2, marker='o', markersize=3)
 
-        top_axes = figure.add_subplot(grid[row_index, 1])
-        style_axes(top_axes)
-        x_limits, z_limits = top_down_limits(view)
-        top_axes.set_xlim(*x_limits)
-        top_axes.set_ylim(*z_limits)
-        top_axes.set_aspect('equal')
-        top_axes.set_xlabel('camera x (m)', fontsize=8, color=TEXT_COLOR)
-        top_axes.set_ylabel('depth (m)', fontsize=8, color=TEXT_COLOR)
-        top_axes.set_title('seen from above', fontsize=10, color=TEXT_COLOR)
-        top_axes.plot([0], [0], marker='^', color=TEXT_COLOR, markersize=8)
+        space_axes = figure.add_subplot(grid[row_index, 1], projection='3d')
+        low, high = plot_limits(view)
+        space_axes.set_xlim(low[0], high[0])
+        space_axes.set_ylim(low[1], high[1])
+        space_axes.set_zlim(low[2], high[2])
+        space_axes.set_box_aspect(high - low)
+        space_axes.set_xlabel('x (m)', fontsize=8, color=TEXT_COLOR)
+        space_axes.set_ylabel('depth (m)', fontsize=8, color=TEXT_COLOR)
+        space_axes.set_zlabel('up (m)', fontsize=8, color=TEXT_COLOR)
+        space_axes.tick_params(colors=TEXT_COLOR, labelsize=7)
+        space_axes.set_title('in 3D, camera at the pyramid', fontsize=10, color=TEXT_COLOR)
 
-        top_sample_lines = [
-            top_axes.plot([], [], color=PREDICTION_COLOR, linewidth=1, alpha=0.25)[0]
+        for pane_axis in (space_axes.xaxis, space_axes.yaxis, space_axes.zaxis):
+            pane_axis.set_pane_color((1, 1, 1, 0))
+            pane_axis._axinfo['grid']['color'] = GRID_COLOR
+
+        frustum = camera_frustum(intrinsics, view.dataset.image_size)
+        space_axes.plot(frustum[:, 0], frustum[:, 1], frustum[:, 2], color=TEXT_COLOR, linewidth=0.8)
+
+        space_sample_lines = [
+            space_axes.plot([], [], [], color=PREDICTION_COLOR, linewidth=1, alpha=0.25)[0]
             for _ in range(config.num_samples - 1)
         ]
-        top_truth_line, = top_axes.plot([], [], color=TRUTH_COLOR, linewidth=2, marker='o', markersize=3)
-        top_prediction_line, = top_axes.plot([], [], color=PREDICTION_COLOR, linewidth=2, marker='o', markersize=3)
+        space_truth_line, = space_axes.plot([], [], [], color=TRUTH_COLOR, linewidth=2.5, marker='o', markersize=3)
+        space_prediction_line, = space_axes.plot(
+            [],
+            [],
+            [],
+            color=PREDICTION_COLOR,
+            linewidth=2,
+            marker='o',
+            markersize=3
+        )
+        all_space_axes.append(space_axes)
 
         artists.append({
-            'view':           view,
-            'intrinsics':     intrinsics,
-            'image':          image_artist,
-            'truth':          truth_line,
-            'prediction':     prediction_line,
-            'samples':        sample_lines,
-            'top_truth':      top_truth_line,
-            'top_prediction': top_prediction_line,
-            'top_samples':    top_sample_lines,
+            'view':             view,
+            'intrinsics':       intrinsics,
+            'image':            image_artist,
+            'truth':            truth_line,
+            'prediction':       prediction_line,
+            'samples':          sample_lines,
+            'space_truth':      space_truth_line,
+            'space_prediction': space_prediction_line,
+            'space_samples':    space_sample_lines,
         })
 
     cursors = []
@@ -202,7 +245,10 @@ def main(config: Config):
         frame_axis = np.arange(num_frames) / config.fps
 
         true_degrees = np.degrees(joint_view.joint_angles)  # num_frames, 7
-        predicted_degrees = np.degrees(joint_view.predicted_angles[:, 0])  # num_frames, 7
+        # a full turn apart is the same arm, so predictions are drawn within half a turn of the truth
+        predicted_degrees = true_degrees + np.degrees(
+            wrap_angle(joint_view.predicted_angles[:, 0] - joint_view.joint_angles)
+        )  # num_frames, 7
 
         # one span in degrees for every joint, so the size of a gap means the same in each panel
         both_degrees = np.stack([true_degrees, predicted_degrees])  # 2, num_frames, 7
@@ -244,15 +290,21 @@ def main(config: Config):
             truth = view.ground_truth[frame_index]  # num_keypoints, 3
             samples = view.prediction[frame_index]  # num_samples, num_keypoints, 3
 
-            row['top_truth'].set_data(truth[:, 0], truth[:, 2])
-            row['top_prediction'].set_data(samples[0, :, 0], samples[0, :, 2])
+            row['space_truth'].set_data_3d(*to_plot_frame(truth).T)
+            row['space_prediction'].set_data_3d(*to_plot_frame(samples[0]).T)
 
-            for sample_index, (sample_line, top_sample_line) in enumerate(zip(row['samples'], row['top_samples'])):
+            sample_line_pairs = zip(row['samples'], row['space_samples'])
+            for sample_index, (sample_line, space_sample_line) in enumerate(sample_line_pairs):
                 sample_pixels = prediction_pixels[sample_index + 1]  # num_keypoints, 2
                 sample = samples[sample_index + 1]  # num_keypoints, 3
 
                 sample_line.set_data(sample_pixels[:, 0], sample_pixels[:, 1])
-                top_sample_line.set_data(sample[:, 0], sample[:, 2])
+                space_sample_line.set_data_3d(*to_plot_frame(sample).T)
+
+        # from behind and above the camera, swinging 35 degrees either side every 12 seconds
+        azimuth = -90 + 35 * np.sin(2 * np.pi * frame_index / (12 * config.fps))
+        for space_axes in all_space_axes:
+            space_axes.view_init(elev=22, azim=azimuth)
 
         for cursor in cursors:
             cursor.set_xdata([frame_index / config.fps])

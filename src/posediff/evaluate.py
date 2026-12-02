@@ -72,6 +72,11 @@ def run_inference(
     }
 
 
+def wrap_angle(angles: np.ndarray) -> np.ndarray:
+    """Into [-pi, pi)"""
+    return (angles + np.pi) % (2 * np.pi) - np.pi
+
+
 def kinematic_metrics(
     model: PoseDiff,
     vectors: np.ndarray,
@@ -87,7 +92,8 @@ def kinematic_metrics(
         model.output.encode(torch.as_tensor(ground_truth).float(), torch.as_tensor(joint_angles).float())
     )
 
-    angle_errors = np.degrees(np.abs(predicted_angles.numpy() - joint_angles)).mean(axis=0)  # 7
+    # angles a full turn apart give the same arm, so the error is taken modulo 2 pi
+    angle_errors = np.degrees(np.abs(wrap_angle(predicted_angles.numpy() - joint_angles))).mean(axis=0)  # 7
 
     rotation_errors = rotation_angle(predicted_rotation, true_rotation)  # num_frames, radians
     translation_errors = (predicted_translation - true_translation).norm(dim=-1)  # num_frames, metres
