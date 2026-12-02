@@ -17,6 +17,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+# rendering the arm in scripts/render_video.py (Panda model from MuJoCo Menagerie, see scripts/download_panda_model.sh)
+render = ["mujoco>=3.2"]
 
 [build-system]
 requires = ["setuptools>=68"]

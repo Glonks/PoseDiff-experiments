@@ -1,3 +1,8 @@
+import os
+
+# offscreen rendering on the GPU, set before MuJoCo is imported
+os.environ.setdefault('MUJOCO_GL', 'egl')
+
 import tyro
 import torch
 import subprocess
@@ -7,39 +12,44 @@ import matplotlib
 matplotlib.use('Agg')
 
 import matplotlib.pyplot as plt
+import torch.nn.functional as F
 
 from pathlib import Path
 from dataclasses import dataclass
-from matplotlib.ticker import MaxNLocator
 from matplotlib.animation import FFMpegWriter
 
 from posediff.models import PoseDiff
-from posediff.metrics import project
 from posediff.evaluate import run_inference, wrap_angle
 from posediff.datasets import DreamDataset
+from posediff.visualization import PandaRenderer, ViewCamera
 from posediff.models.components import KinematicOutput
 from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 
-# A clip of ground truth against prediction on a contiguous stretch of a (real) sequence, one row per view:
-#   image:    the network input with the true skeleton (white) and the predicted one (orange) drawn on it
-#   3D:       the same skeletons and the camera in 3D, orthographic, head-on and isometric side by side;
-#             a depth error hides in the image, because a skeleton slid along the camera rays projects
-#             to the same pixels
-#   joints:   true and predicted joint angles over the clip, for a kinematic output
+# A clip of the true arm against the predicted one on a contiguous stretch of a (real) sequence, one row per view:
+#   image:     the network input with the predicted arm drawn over the real one as an orange ghost
+#   head-on:   both arms seen orthographically along the camera's axis, as in the image
+#   isometric: both arms and the camera seen orthographically from behind its right shoulder; a depth error hides
+#              head-on, because an arm slid along the camera rays covers the same pixels, and shows here
+#   joints:    true and predicted joint angles over the clip
 # With compare_captured, a first row shows the image as captured and the second resampled to the training camera.
+# The arm needs a kinematic output (joint angles and base pose) and the Panda model from
+# scripts/download_panda_model.sh.
 
 TRUTH_COLOR      = '#10223a'
 PREDICTION_COLOR = '#ff7a1a'
-OVERLAY_TRUTH    = '#ffffff'
-
-# title, elevation, azimuth and zoom of the 3D panels: from behind the camera, then isometric from behind its
-# right shoulder; head-on, the depth axis points at the viewer and takes no room, so that panel zooms in
-SPACE_VIEWS = [
-    ('head-on, as the camera sees it', 0.0,   -90.0, 1.7),
-    ('isometric',                      35.26, -45.0, 1.1),
-]
-GRID_COLOR       = '#e4e4e4'
 TEXT_COLOR       = '#3d3d3d'
+GRID_COLOR       = '#e4e4e4'
+
+TRUTH_TINT      = (0.30, 0.38, 0.50)
+PREDICTION_TINT = (1.00, 0.48, 0.10)
+
+PREDICTION_ALPHA = 0.6   # in front of the true arm or in the image
+HIDDEN_ALPHA     = 0.3   # behind the true arm
+SAMPLE_ALPHA     = 0.12  # each extra diffusion sample
+
+# direction the isometric view looks along, in the camera frame (x right, y down, z forward):
+# from behind, above and to the right of the camera
+ISOMETRIC_DIRECTION = np.array([-1.0, 1.0, 1.0]) / np.sqrt(3.0)
 
 
 @dataclass
@@ -54,21 +64,44 @@ class Config:
     num_samples:      int   = 1  # diffusion samples per frame, the extra ones drawn faintly
     canonical_camera: bool  = True
     compare_captured: bool  = False  # add a row with the image as captured, above the resampled one
+    panda_model:      str   = '~/assets/mujoco_menagerie/franka_emika_panda/panda.xml'
+    image_scale:      int   = 2  # the network input is small, so the image panel is drawn this many times larger
+    panel_size:       int   = 480  # pixels of each 3D panel
     gif_seconds:      float = 10.0  # also write a GIF of the first seconds, 0 for none
     gif_width:        int   = 720
 
 
 @dataclass
+class Pose:
+    joint_angles: np.ndarray  # ..., 7
+    rotation:     np.ndarray  # ..., 3, 3 (base in the camera frame)
+    translation:  np.ndarray  # ..., 3
+
+
+@dataclass
 class View:
-    title:            str
-    dataset:          DreamDataset
-    prediction:       np.ndarray         # num_frames, num_samples, num_keypoints, 3
-    ground_truth:     np.ndarray         # num_frames, num_keypoints, 3
-    joint_angles:     np.ndarray         # num_frames, 7
-    predicted_angles: np.ndarray | None  # num_frames, num_samples, 7
+    title:          str
+    dataset:        DreamDataset
+    ground_truth:   np.ndarray  # num_frames, num_keypoints, 3
+    prediction:     np.ndarray  # num_frames, num_samples, num_keypoints, 3
+    true_pose:      Pose        # num_frames, ...
+    predicted_pose: Pose        # num_frames, num_samples, ...
+
+
+def split_pose(output: KinematicOutput, vectors: torch.Tensor) -> Pose:
+    joint_angles, rotation, translation = output.split(vectors.float())
+
+    return Pose(
+        joint_angles.numpy().astype(np.float64),
+        rotation.numpy().astype(np.float64),
+        translation.numpy().astype(np.float64)
+    )
 
 
 def build_view(model: PoseDiff, config: Config, canonical_camera: bool) -> View:
+    if not isinstance(model.output, KinematicOutput):
+        raise ValueError('Drawing the arm needs a model with a kinematic output (head.output=kinematics)')
+
     model_config = model.config
     data_root = Path(model_config.data.root).expanduser()
     image_size = (model_config.data.image_height, model_config.data.image_width)
@@ -98,56 +131,104 @@ def build_view(model: PoseDiff, config: Config, canonical_camera: bool) -> View:
         num_samples=config.num_samples
     )
 
-    predicted_angles = (
-        results['vectors'][..., :7]
-        if isinstance(model.output, KinematicOutput)
-        else None
-    )
+    true_vectors = model.output.encode(
+        torch.as_tensor(results['ground_truth']).float(),
+        torch.as_tensor(results['joint_angles']).float()
+    )  # num_frames, target_dim
 
     return View(
         'resampled to the training camera' if canonical_camera else 'as captured',
         dataset,
-        results['prediction'],
         results['ground_truth'],
-        results['joint_angles'],
-        predicted_angles
+        results['prediction'],
+        split_pose(model.output, true_vectors),
+        split_pose(model.output, torch.as_tensor(results['vectors']))
     )
 
 
-def network_image(dataset: DreamDataset, item: int) -> np.ndarray:
+def network_image(dataset: DreamDataset, item: int, scale: int) -> np.ndarray:
     image = dataset[item]['image']  # 3, height, width
 
     mean = torch.tensor(IMAGENET_MEAN)[:, None, None]
     std = torch.tensor(IMAGENET_STD)[:, None, None]
 
     return (
-        (image * std + mean)
+        F.interpolate((image * std + mean)[None], scale_factor=scale, mode='bilinear', align_corners=False)[0]
         .clamp(0, 1)
         .permute(1, 2, 0)
         .numpy()
+    )  # height * scale, width * scale, 3
+
+
+def image_camera(view: View, scale: int) -> ViewCamera:
+    intrinsics = view.dataset.intrinsics.numpy().astype(np.float64)
+    height, width = view.dataset.image_size
+
+    # pixel centres stay put when the image is scaled
+    return ViewCamera(
+        np.eye(3),
+        np.zeros(3),
+        width * scale,
+        height * scale,
+        intrinsics=np.array([
+            intrinsics[0, 0] * scale,
+            intrinsics[1, 1] * scale,
+            (intrinsics[0, 2] + 0.5) * scale - 0.5,
+            (intrinsics[1, 2] + 0.5) * scale - 0.5,
+        ])
     )
 
 
-def to_plot_frame(points: np.ndarray) -> np.ndarray:
-    """Camera frame (x right, y down, z forward) to plot axes (x right, depth, up)"""
-    return np.stack([points[..., 0], points[..., 2], -points[..., 1]], axis=-1)
+def look_along(direction: np.ndarray) -> np.ndarray:
+    """View axes (x right, y down, z forward) looking along direction, the camera's down kept down"""
+    forward = direction / np.linalg.norm(direction)
+
+    down = np.array([0.0, 1.0, 0.0])
+    down = down - down @ forward * forward
+    down /= np.linalg.norm(down)
+
+    return np.stack([np.cross(down, forward), down, forward], axis=1)  # columns are the view axes
 
 
-def plot_limits(view: View) -> tuple[np.ndarray, np.ndarray]:
-    points = to_plot_frame(
-        np.concatenate([view.ground_truth, view.prediction[:, 0]])  # 2 * num_frames, num_keypoints, 3
-        .reshape(-1, 3)
-    )
+def framed_camera(
+    arm_points: np.ndarray,
+    fixed_points: np.ndarray,
+    rotation: np.ndarray,
+    size: int,
+    padding: float = 0.15
+) -> ViewCamera:
+    """Square orthographic view along the rotation's z axis that fits the arm (num_points, 3; up to outliers),
+    the fixed points (the camera) and the arm's own thickness"""
+    arm_local = arm_points @ rotation  # num_points, 3
+    fixed_local = fixed_points @ rotation  # num_fixed, 3
 
-    low = np.percentile(points, 1, axis=0) - 0.1
-    high = np.percentile(points, 99, axis=0) + 0.1
-    low[1] = 0.0  # keep the camera in view
+    low = np.minimum(np.percentile(arm_local, 1, axis=0), fixed_local.min(axis=0)) - padding
+    high = np.maximum(np.percentile(arm_local, 99, axis=0), fixed_local.max(axis=0)) + padding
+    center = (low + high) / 2
 
-    return low, high
+    extent = max(high[0] - low[0], high[1] - low[1])
+
+    # far enough back that nothing is behind the view
+    position = rotation @ np.array([center[0], center[1], low[2] - 1.0])
+
+    return ViewCamera(rotation, position, size, size, ortho_height=extent)
+
+
+def space_cameras(view: View, size: int) -> list[tuple[str, ViewCamera]]:
+    arm_points = np.concatenate([
+        view.ground_truth.reshape(-1, 3),
+        view.prediction[:, 0].reshape(-1, 3),
+    ])
+    frustum = camera_frustum(view.dataset.intrinsics.numpy().astype(np.float64), view.dataset.image_size)
+
+    return [
+        ('head-on, as the camera sees it', framed_camera(arm_points, frustum, np.eye(3), size)),
+        ('isometric', framed_camera(arm_points, frustum, look_along(ISOMETRIC_DIRECTION), size)),
+    ]
 
 
 def camera_frustum(intrinsics: np.ndarray, image_size: tuple[int, int], depth: float = 0.25) -> np.ndarray:
-    """Line strip of the camera's viewing pyramid in plot axes"""
+    """Line strip of the camera's viewing pyramid in its own frame"""
     height, width = image_size
     corners = np.array([[0, 0], [width, 0], [width, height], [0, height]], dtype=np.float64)
 
@@ -157,67 +238,68 @@ def camera_frustum(intrinsics: np.ndarray, image_size: tuple[int, int], depth: f
     ], axis=1) * depth  # 4, 3
 
     apex = np.zeros(3)
-    strip = [apex, rays[0], rays[1], apex, rays[2], rays[3], apex, rays[0], rays[3], rays[2], rays[1]]
 
-    return to_plot_frame(np.array(strip))
+    return np.array([apex, rays[0], rays[1], apex, rays[2], rays[3], apex, rays[0], rays[3], rays[2], rays[1]])
 
 
-def add_space_axes(
-    figure: plt.Figure,
-    cell,
-    view: View,
-    title: str,
-    elevation: float,
-    azimuth: float,
-    zoom: float,
-    num_samples: int
-) -> dict:
-    """An orthographic 3D panel with the camera's pyramid and empty skeleton lines to fill per frame"""
-    space_axes = figure.add_subplot(cell, projection='3d', proj_type='ortho')
-    space_axes.view_init(elev=elevation, azim=azimuth)
+def blend(canvas: np.ndarray, rgb: np.ndarray, mask: np.ndarray, alpha: float | np.ndarray) -> np.ndarray:
+    alpha = np.broadcast_to(alpha, mask.shape) * mask  # height, width
 
-    low, high = plot_limits(view)
-    space_axes.set_xlim(low[0], high[0])
-    space_axes.set_ylim(low[1], high[1])
-    space_axes.set_zlim(low[2], high[2])
-    space_axes.set_box_aspect(high - low, zoom=zoom)
+    return canvas * (1 - alpha[..., None]) + rgb / 255 * alpha[..., None]
 
-    space_axes.set_xlabel('x (m)', fontsize=8, color=TEXT_COLOR)
-    space_axes.set_ylabel('depth (m)', fontsize=8, color=TEXT_COLOR)
-    space_axes.set_zlabel('up (m)', fontsize=8, color=TEXT_COLOR)
-    space_axes.tick_params(colors=TEXT_COLOR, labelsize=7)
-    space_axes.xaxis.set_major_locator(MaxNLocator(4))
-    space_axes.set_title(title, fontsize=10, color=TEXT_COLOR)
 
-    for pane_axis in (space_axes.xaxis, space_axes.yaxis, space_axes.zaxis):
-        pane_axis.set_pane_color((1, 1, 1, 0))
-        pane_axis._axinfo['grid']['color'] = GRID_COLOR
+class FrameComposer:
+    """The image and 3D panels of one frame, from renders of the true and predicted arms"""
 
-    # seen head-on the depth axis points at the viewer, so its ticks would pile up;
-    # the other view leaves height to the head-on one, so its labels stay clear of the next panel
-    if elevation == 0:
-        space_axes.set_yticks([])
-        space_axes.set_ylabel('')
-    else:
-        space_axes.set_zticklabels([])
-        space_axes.set_zlabel('')
+    def __init__(self, model_path: str):
+        self.truth = PandaRenderer(model_path, color=TRUTH_TINT)
+        self.prediction = PandaRenderer(model_path, color=PREDICTION_TINT)
 
-    intrinsics = view.dataset.intrinsics.numpy().astype(np.float64)
-    frustum = camera_frustum(intrinsics, view.dataset.image_size)
-    space_axes.plot(frustum[:, 0], frustum[:, 1], frustum[:, 2], color=TEXT_COLOR, linewidth=0.8)
+    def predicted_renders(self, view: View, frame_index: int, camera: ViewCamera) -> list:
+        pose = view.predicted_pose
 
-    sample_lines = [
-        space_axes.plot([], [], [], color=PREDICTION_COLOR, linewidth=1, alpha=0.25)[0]
-        for _ in range(num_samples - 1)
-    ]
-    truth_line, = space_axes.plot([], [], [], color=TRUTH_COLOR, linewidth=2.5, marker='o', markersize=3)
-    prediction_line, = space_axes.plot([], [], [], color=PREDICTION_COLOR, linewidth=2, marker='o', markersize=3)
+        return [
+            self.prediction.render(
+                pose.joint_angles[frame_index, sample_index],
+                pose.rotation[frame_index, sample_index],
+                pose.translation[frame_index, sample_index],
+                camera
+            )
+            for sample_index
+            in range(pose.joint_angles.shape[1])
+        ]
 
-    return {
-        'truth':      truth_line,
-        'prediction': prediction_line,
-        'samples':    sample_lines,
-    }
+    def image_panel(self, view: View, frame_index: int, camera: ViewCamera, image: np.ndarray) -> np.ndarray:
+        renders = self.predicted_renders(view, frame_index, camera)
+
+        canvas = image
+        for rgb, depth in renders[1:]:
+            canvas = blend(canvas, rgb, np.isfinite(depth), SAMPLE_ALPHA)
+
+        rgb, depth = renders[0]
+
+        return blend(canvas, rgb, np.isfinite(depth), PREDICTION_ALPHA)
+
+    def space_panel(self, view: View, frame_index: int, camera: ViewCamera) -> np.ndarray:
+        true_rgb, true_depth = self.truth.render(
+            view.true_pose.joint_angles[frame_index],
+            view.true_pose.rotation[frame_index],
+            view.true_pose.translation[frame_index],
+            camera
+        )
+        renders = self.predicted_renders(view, frame_index, camera)
+
+        canvas = np.ones((camera.height, camera.width, 3))
+        canvas = blend(canvas, true_rgb, np.isfinite(true_depth), 1.0)
+
+        for rgb, depth in renders[1:]:
+            canvas = blend(canvas, rgb, np.isfinite(depth), SAMPLE_ALPHA)
+
+        # the predicted arm shows through the true one where it is behind it
+        rgb, depth = renders[0]
+        alpha = np.where(depth <= true_depth, PREDICTION_ALPHA, HIDDEN_ALPHA)
+
+        return blend(canvas, rgb, np.isfinite(depth), alpha)
 
 
 def style_axes(axes: plt.Axes):
@@ -227,6 +309,63 @@ def style_axes(axes: plt.Axes):
     axes.tick_params(colors=TEXT_COLOR, labelsize=8)
 
 
+def add_joint_panels(figure: plt.Figure, cell, view: View, fps: int) -> list:
+    """Seven traces of true and predicted joint angles with a cursor each; returns the cursors"""
+    joint_grid = cell.subgridspec(7, 1, hspace=0.15)
+    frame_axis = np.arange(len(view.ground_truth)) / fps
+
+    true_angles = view.true_pose.joint_angles  # num_frames, 7
+    true_degrees = np.degrees(true_angles)
+
+    # a full turn apart is the same arm, so predictions are drawn within half a turn of the truth
+    predicted_degrees = true_degrees + np.degrees(
+        wrap_angle(view.predicted_pose.joint_angles[:, 0] - true_angles)
+    )  # num_frames, 7
+
+    # one span in degrees for every joint, so the size of a gap means the same in each panel
+    both_degrees = np.stack([true_degrees, predicted_degrees])  # 2, num_frames, 7
+    centers = (both_degrees.max(axis=(0, 1)) + both_degrees.min(axis=(0, 1))) / 2  # 7
+    half_span = max(20.0, (both_degrees.max(axis=(0, 1)) - both_degrees.min(axis=(0, 1))).max() / 2 + 5)
+
+    cursors = []
+    for joint_index in range(7):
+        joint_axes = figure.add_subplot(joint_grid[joint_index])
+        style_axes(joint_axes)
+
+        joint_axes.plot(frame_axis, true_degrees[:, joint_index], color=TRUTH_COLOR, linewidth=1.5)
+        joint_axes.plot(frame_axis, predicted_degrees[:, joint_index], color=PREDICTION_COLOR, linewidth=1.2)
+        joint_axes.set_ylim(centers[joint_index] - half_span, centers[joint_index] + half_span)
+        joint_axes.set_ylabel(f'j{joint_index + 1}', fontsize=8, color=TEXT_COLOR, rotation=0, labelpad=12)
+        joint_axes.tick_params(labelbottom=joint_index == 6)
+
+        if joint_index == 0:
+            joint_axes.set_title('joint angles (deg), true and predicted', fontsize=10, color=TEXT_COLOR)
+        if joint_index == 6:
+            joint_axes.set_xlabel('seconds', fontsize=8, color=TEXT_COLOR)
+
+        cursors.append(joint_axes.axvline(0, color=TEXT_COLOR, linewidth=0.8, alpha=0.6))
+
+    return cursors
+
+
+def write_gif(video_path: Path, seconds: float, width: int):
+    palette_filter = (
+        f'fps=12,scale={width}:-1:flags=lanczos,'
+        'split[frames][copy];[copy]palettegen=max_colors=128[palette];[frames][palette]paletteuse'
+    )
+
+    subprocess.run(
+        [
+            'ffmpeg', '-y', '-loglevel', 'error',
+            '-t', str(seconds),
+            '-i', str(video_path),
+            '-vf', palette_filter,
+            str(video_path.with_suffix('.gif')),
+        ],
+        check=True
+    )
+
+
 def main(config: Config):
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     model = PoseDiff.from_checkpoint(config.checkpoint, device).to(memory_format=torch.channels_last)
@@ -234,7 +373,7 @@ def main(config: Config):
     views = [build_view(model, config, False)] if config.compare_captured else []
     views.append(build_view(model, config, config.canonical_camera))
 
-    joint_view = views[-1] if views[-1].predicted_angles is not None else None
+    composer = FrameComposer(str(Path(config.panda_model).expanduser()))
     num_frames = len(views[-1].ground_truth)
     num_rows = len(views)
 
@@ -242,106 +381,57 @@ def main(config: Config):
     grid = figure.add_gridspec(
         num_rows,
         4,
-        width_ratios=[1.2, 1.0, 1.0, 1.0] if joint_view else [1.2, 1.0, 1.0, 0.01],
+        width_ratios=[1.3, 1.0, 1.0, 1.0],
         left=0.01,
         right=0.985,
         top=0.93,
         bottom=0.08,
-        wspace=0.25,
-        hspace=0.3
+        wspace=0.12,
+        hspace=0.2
     )
 
-    artists = []
+    rows = []
     for row_index, view in enumerate(views):
         image_axes = figure.add_subplot(grid[row_index, 0])
         image_axes.set_axis_off()
         image_axes.set_title(view.title, fontsize=10, color=TEXT_COLOR)
 
-        intrinsics = view.dataset.intrinsics.numpy().astype(np.float64)
+        camera = image_camera(view, config.image_scale)
+        image_artist = image_axes.imshow(np.ones((camera.height, camera.width, 3)))
 
-        image_artist = image_axes.imshow(network_image(view.dataset, 0))
+        # the camera's pyramid is fixed in the camera frame, so it is drawn once per 3D panel
+        frustum = camera_frustum(view.dataset.intrinsics.numpy().astype(np.float64), view.dataset.image_size)
 
-        sample_lines = [
-            image_axes.plot([], [], color=PREDICTION_COLOR, linewidth=1, alpha=0.25)[0]
-            for _ in range(config.num_samples - 1)
-        ]
-        truth_line, = image_axes.plot([], [], color=OVERLAY_TRUTH, linewidth=2.5, marker='o', markersize=3)
-        prediction_line, = image_axes.plot([], [], color=PREDICTION_COLOR, linewidth=2, marker='o', markersize=3)
+        spaces = []
+        for column, (title, space_camera) in enumerate(space_cameras(view, config.panel_size), start=1):
+            space_axes = figure.add_subplot(grid[row_index, column])
+            space_axes.set_axis_off()
+            space_axes.set_title(title, fontsize=10, color=TEXT_COLOR)
 
-        spaces = [
-            add_space_axes(figure, grid[row_index, column], view, title, elevation, azimuth, zoom, config.num_samples)
-            for column, (title, elevation, azimuth, zoom)
-            in enumerate(SPACE_VIEWS, start=1)
-        ]
+            space_artist = space_axes.imshow(np.ones((space_camera.height, space_camera.width, 3)))
 
-        artists.append({
-            'view':       view,
-            'intrinsics': intrinsics,
-            'image':      image_artist,
-            'truth':      truth_line,
-            'prediction': prediction_line,
-            'samples':    sample_lines,
-            'spaces':     spaces,
-        })
+            frustum_pixels = space_camera.project(frustum)  # 11, 2
+            space_axes.plot(frustum_pixels[:, 0], frustum_pixels[:, 1], color=TEXT_COLOR, linewidth=0.8)
+            space_axes.set_xlim(0, space_camera.width)
+            space_axes.set_ylim(space_camera.height, 0)
 
-    cursors = []
-    if joint_view is not None:
-        joint_grid = grid[:, 3].subgridspec(7, 1, hspace=0.15)
-        frame_axis = np.arange(num_frames) / config.fps
+            spaces.append((space_camera, space_artist))
 
-        true_degrees = np.degrees(joint_view.joint_angles)  # num_frames, 7
-        # a full turn apart is the same arm, so predictions are drawn within half a turn of the truth
-        predicted_degrees = true_degrees + np.degrees(
-            wrap_angle(joint_view.predicted_angles[:, 0] - joint_view.joint_angles)
-        )  # num_frames, 7
+        rows.append((view, camera, image_artist, spaces))
 
-        # one span in degrees for every joint, so the size of a gap means the same in each panel
-        both_degrees = np.stack([true_degrees, predicted_degrees])  # 2, num_frames, 7
-        centers = (both_degrees.max(axis=(0, 1)) + both_degrees.min(axis=(0, 1))) / 2  # 7
-        half_span = max(20.0, (both_degrees.max(axis=(0, 1)) - both_degrees.min(axis=(0, 1))).max() / 2 + 5)
+    cursors = add_joint_panels(figure, grid[:, 3], views[-1], config.fps)
 
-        for joint_index in range(7):
-            joint_axes = figure.add_subplot(joint_grid[joint_index])
-            style_axes(joint_axes)
-
-            joint_axes.plot(frame_axis, true_degrees[:, joint_index], color=TRUTH_COLOR, linewidth=1.5)
-            joint_axes.plot(frame_axis, predicted_degrees[:, joint_index], color=PREDICTION_COLOR, linewidth=1.2)
-            joint_axes.set_ylim(centers[joint_index] - half_span, centers[joint_index] + half_span)
-            joint_axes.set_ylabel(f'j{joint_index + 1}', fontsize=8, color=TEXT_COLOR, rotation=0, labelpad=12)
-            joint_axes.tick_params(labelbottom=joint_index == 6)
-            if joint_index == 0:
-                joint_axes.set_title('joint angles (deg), true and predicted', fontsize=10, color=TEXT_COLOR)
-            if joint_index == 6:
-                joint_axes.set_xlabel('seconds', fontsize=8, color=TEXT_COLOR)
-
-            cursors.append(joint_axes.axvline(0, color=TEXT_COLOR, linewidth=0.8, alpha=0.6))
+    # a legend for the arms, once
+    figure.text(0.01, 0.015, 'true arm', color=TRUTH_COLOR, fontsize=10, fontweight='bold')
+    figure.text(0.07, 0.015, 'predicted arm', color=PREDICTION_COLOR, fontsize=10, fontweight='bold')
 
     def draw_frame(frame_index: int):
-        for row in artists:
-            view = row['view']
+        for view, camera, image_artist, spaces in rows:
+            image = network_image(view.dataset, frame_index, config.image_scale)
+            image_artist.set_data(composer.image_panel(view, frame_index, camera, image))
 
-            row['image'].set_data(network_image(view.dataset, frame_index))
-
-            truth_pixels = project(view.ground_truth[frame_index], row['intrinsics'])  # num_keypoints, 2
-
-            # num_samples, num_keypoints, 2
-            prediction_pixels = project(view.prediction[frame_index], row['intrinsics'])
-
-            row['truth'].set_data(truth_pixels[:, 0], truth_pixels[:, 1])
-            row['prediction'].set_data(prediction_pixels[0, :, 0], prediction_pixels[0, :, 1])
-
-            truth = view.ground_truth[frame_index]  # num_keypoints, 3
-            samples = view.prediction[frame_index]  # num_samples, num_keypoints, 3
-
-            for sample_line, sample_pixels in zip(row['samples'], prediction_pixels[1:]):
-                sample_line.set_data(sample_pixels[:, 0], sample_pixels[:, 1])
-
-            for space in row['spaces']:
-                space['truth'].set_data_3d(*to_plot_frame(truth).T)
-                space['prediction'].set_data_3d(*to_plot_frame(samples[0]).T)
-
-                for space_sample_line, sample in zip(space['samples'], samples[1:]):
-                    space_sample_line.set_data_3d(*to_plot_frame(sample).T)
+            for space_camera, space_artist in spaces:
+                space_artist.set_data(composer.space_panel(view, frame_index, space_camera))
 
         for cursor in cursors:
             cursor.set_xdata([frame_index / config.fps])
@@ -358,23 +448,8 @@ def main(config: Config):
     print(f'Wrote {output_path} ({num_frames} frames)')
 
     if config.gif_seconds > 0:
-        gif_path = output_path.with_suffix('.gif')
-        palette_filter = (
-            f'fps=12,scale={config.gif_width}:-1:flags=lanczos,'
-            'split[frames][copy];[copy]palettegen=max_colors=128[palette];[frames][palette]paletteuse'
-        )
-
-        subprocess.run(
-            [
-                'ffmpeg', '-y', '-loglevel', 'error',
-                '-t', str(config.gif_seconds),
-                '-i', str(output_path),
-                '-vf', palette_filter,
-                str(gif_path),
-            ],
-            check=True
-        )
-        print(f'Wrote {gif_path}')
+        write_gif(output_path, config.gif_seconds, config.gif_width)
+        print(f'Wrote {output_path.with_suffix(".gif")}')
 
 
 if __name__ == '__main__':
