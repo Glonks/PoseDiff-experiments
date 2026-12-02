@@ -6,8 +6,8 @@ predicts 3D robot keypoints from a single RGB image, and a set of controlled exp
 fails.
 
 The paper was withdrawn by its authors on 30 Oct 2025 with the comment *"The experimental setup and
-metrics lacks rigor, affecting the fairness of the comparisons."* Reading the paper, the likely issues
-are a random 80/20 frame split of video sequences (near-duplicate frames in train and test) and
+metrics lacks rigor, affecting the fairness of the comparisons."* Likely issues for this can be
+the random 80/20 frame split of video sequences (near-duplicate frames in train and test) and
 comparison against baselines that were trained on synthetic data and tested sim-to-real, while
 PoseDiff trained on the real test distribution. This repository therefore trains only on DREAM's
 synthetic training set and evaluates on the held-out synthetic test sets and the four real sets.
@@ -20,7 +20,7 @@ and vertical position is right, so it matches the real arm in the head-on view, 
 too large and misses. Resampled to the training camera's focal length, it lands on the real arm in every view.
 Full results are in [docs/results.md](docs/results.md).
 
-## Question 1: is depth (Z) ill-posed, or is it the global average pooling?
+## Question 1: is depth (Z) ill-posed?
 
 Earlier experiments found X and Y well constrained, but not Z. The robot's morphology is fixed, so
 depth should be recoverable from a single image with known intrinsics. There are three possible explanations:
@@ -76,26 +76,68 @@ scripts/                             download, geometry floor, experiment queue,
 tests/                               diffusion math, metrics, model shapes, config composition
 ```
 
-Code style follows `../agents/coding_style.md`. Training is configured with Hydra; the small standalone
-tools (`evaluate.py`, `scripts/*.py`) take `tyro` flags.
-
 ## Usage
+
+### Setup
 
 ```bash
 uv venv && uv pip install -e ".[dev]"
-scripts/download_dream.sh ~/data/dream                        # Panda subsets, ~11 GB (needs gdown)
+scripts/download_dream.sh ~/data/dream    # Panda subsets of DREAM, ~11 GB (needs gdown)
 pytest
-python scripts/geometry_floor.py
-python -m posediff.train experiment=gap_frozen_diff           # runs/gap_frozen_diff, config in .hydra/
-python -m posediff.train experiment=attention_ft_diff train.num_epochs=4 encoder.attention_dim=128
-python -m posediff.train -m experiment=attention_ft_diff train.seed=1,2   # runs/attention_ft_diff_seed{1,2}
-python -m posediff.evaluate --checkpoint runs/gap_frozen_diff/last.pt
-python -m posediff.evaluate --checkpoint runs/gap_ft_diff/last.pt --canonical-camera   # -> runs/<run>/eval_canonical
-python scripts/summarize.py [--eval-dir eval_canonical]
-python scripts/probe_position.py                               # -> docs/figures/
-scripts/run_queue.sh gap_frozen_diff gap_ft_diff@1 ...        # train + evaluate in sequence, @seed optional
-python scripts/summarize_seeds.py                             # mean ± std over seeds -> runs/summary_seeds.md
-uv pip install -e ".[render]" && scripts/download_panda_model.sh ~/assets
-python scripts/render_video.py --checkpoint runs/attention_frozen_dinov2_top4_kin_fk_window_reg/last.pt \
-    --output docs/videos/clip.mp4 --start-frame 3136 --compare-captured   # arm meshes, head-on and isometric
+```
+
+The data is read from `~/data/dream`. Elsewhere, add `data.root=<path>` to any training command.
+
+### Train
+
+Each experiment is a Hydra config in `configs/experiment/`. The run goes to `runs/<experiment>/`, with its config in `.hydra/`.
+
+```bash
+# the best model: DINOv2 (last 4 blocks trained), joint angles and camera pose, regression
+python -m posediff.train experiment=attention_frozen_dinov2_top4_kin_fk_window_reg
+
+# any setting can be overridden
+python -m posediff.train experiment=attention_ft_diff train.num_epochs=4
+
+# several seeds -> runs/<experiment>_seed1, _seed2
+python -m posediff.train -m experiment=attention_ft_diff train.seed=1,2
+```
+
+To train and evaluate several experiments in a row (`@seed` is optional):
+
+```bash
+scripts/run_queue.sh gap_frozen_diff attention_ft_reg@1 attention_ft_reg@2
+```
+
+### Evaluate
+
+```bash
+# test sets as captured -> runs/<run>/eval/
+python -m posediff.evaluate --checkpoint runs/<run>/last.pt
+
+# real images resampled to the training camera -> runs/<run>/eval_canonical/
+python -m posediff.evaluate --checkpoint runs/<run>/last.pt --canonical-camera
+```
+
+### Summaries and figures
+
+```bash
+python scripts/summarize.py [--eval-dir eval_canonical]   # one table over all runs -> runs/summary.md
+python scripts/summarize_seeds.py                         # mean ± std over seeds -> runs/summary_seeds.md
+python scripts/geometry_floor.py                          # depth error a rigid PnP fit would give
+python scripts/probe_position.py                          # position probes and saliency -> docs/figures/
+```
+
+### Clips
+
+These render the Panda's meshes at the true and predicted poses, for models that predict joint angles.
+
+```bash
+uv pip install -e ".[render]"
+scripts/download_panda_model.sh ~/assets
+python scripts/render_video.py \
+    --checkpoint runs/attention_frozen_dinov2_top4_kin_fk_window_reg/last.pt \
+    --output docs/videos/clip.mp4 \
+    --start-frame 3136 \
+    --compare-captured
 ```
