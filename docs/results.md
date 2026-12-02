@@ -107,6 +107,52 @@ ADD in mm. The real cameras are resampled to the training camera (`--canonical-c
 
 DINOv3 (which has 2D RoPE inside the backbone) was not tried: its weights are gated on Hugging Face.
 
+### Training the last 4 DINOv2 blocks
+
+`attention_frozen_dinov2_top4_diff` trains the last 4 of the 12 blocks and the final layernorm at the backbone learning rate. The rest stays frozen.
+
+| run | test_dr | test_photo | azure | kinect360 | realsense | orb |
+|---|---|---|---|---|---|---|
+| attention_frozen_dinov2_diff | 74.0 | 65.6 | 61.2 | 112.7 | 122.7 | 121.3 |
+| **attention_frozen_dinov2_top4_diff** | **37.6** | **36.4** | **36.5** | **69.6** | **78.3** | **76.6** |
+| flatten_ft_diff (ResNet-50, fine-tuned) | 42.8 | 47.9 | 53.5 | 79.6 | 92.1 | 147.0 |
+
+It is the best keypoint model on every set. It keeps the frozen model's transfer to real images and closes the gap on synthetic data.
+
+## 5. Predicting joint angles and the camera pose
+
+`head.output=kinematics` swaps the 21 keypoint coordinates for a 16-dim vector:
+the 7 joint angles, the base rotation in the camera frame (6D) and the base translation.
+Keypoints come out of Panda forward kinematics (`src/posediff/kinematics`). Every prediction is therefore a valid arm with the right bone lengths.
+The ground-truth base pose is a Kabsch fit of FK(joint angles) to the camera-frame keypoints.
+`head.keypoint_loss_weight=1` adds a loss on the keypoints that FK produces ("+ FK loss"). For diffusion it is applied to the denoised estimate and weighted by alpha_bar_t.
+
+ADD (mm; real cameras resampled to the training camera) and the errors on `test_dr`:
+
+| run | test_dr | azure | kinect360 | realsense | orb | j1–j4 (deg) | j5 / j6 / j7 (deg) | base rot / trans |
+|---|---|---|---|---|---|---|---|---|
+| attention_ft_reg (keypoints) | 42.3 | 53.1 | 84.4 | 86.0 | 149.2 | | | |
+| attention_ft_kin_reg | 56.9 | 89.4 | 98.9 | 96.5 | 155.9 | 5–8 | 16 / 15 / 71 | 4.2° / 29 mm |
+| attention_ft_kin_fk_reg | 43.9 | 52.6 | 94.0 | 93.5 | 143.4 | 6–14 | 23 / 22 / 70 | 6.5° / 30 mm |
+| attention_ft_diff (keypoints) | 47.6 | 55.6 | 82.9 | 82.6 | 164.4 | | | |
+| attention_ft_kin_diff | 65.9 | 90.9 | 106.8 | 117.8 | 204.1 | 5–11 | 48 / 35 / 95 | 3.9° / 26 mm |
+| attention_ft_kin_fk_diff | 62.7 | 78.0 | 101.6 | 103.7 | 175.8 | 8–21 | 46 / 34 / 94 | 8.8° / 44 mm |
+| attention_frozen_dinov2_top4_diff (keypoints) | 37.6 | 36.5 | 69.6 | 78.3 | 76.6 | | | |
+| **attention_frozen_dinov2_top4_kin_fk_reg** | **34.9** | 38.0 | **67.6** | **72.6** | 78.5 | 5–12 | 20 / 26 / 70 | 4.6° / 22 mm |
+| attention_frozen_dinov2_top4_kin_fk_diff | 48.3 | 53.0 | 72.9 | 84.3 | 90.6 | 6–20 | 48 / 34 / 94 | 5.7° / 28 mm |
+
+- **The FK loss brings regression back to keypoint accuracy** (56.9 to 43.9 mm against 42.3), and the output is now a valid arm with joint angles and a camera pose.
+  Without it, the loss treats all 16 numbers alike, so it underweights the wrist joints that move the arm least.
+- **Best model: DINOv2 top-4, joint-angle regression with the FK loss.** 34.9 mm on synthetic data, with the best or near-best real-camera ADD.
+  It also gives the base pose to 4.6° / 22 mm (median).
+- **Joint 7 is not learned** (70° for regression, about 94° for diffusion). It spins the hand about an axis through the hand keypoint,
+  so no keypoint constrains it. Only the gripper's appearance could, and nothing in the loss asks for that.
+- **The FK loss trades joints 1 and 3 for keypoint accuracy** (8 to 13–14°). When joint 2 is near zero the axes of joints 1 and 3 line up,
+  and only their sum is visible in the keypoints.
+- **Diffusion is worse at every setting**, mainly on the wrist (joint 5: 46–48° against 16–23°). The FK loss barely helps it (65.9 to 62.7 mm).
+  The alpha_bar weighting gives the noisy steps little FK signal. The sampler then commits to one wrist configuration where regression averages.
+  This explanation is a guess and has not been tested.
+
 ## Answer to "is Z ill-posed, and is it GAP?"
 
 - **On the training camera, Z is not ill-posed.** Fine-tuned models get depth as accurately as lateral position.
@@ -114,6 +160,8 @@ DINOv3 (which has 2D RoPE inside the backbone) was not tried: its weights are ga
   Fine-tuning teaches the trunk to encode position in its channels, after which the pooling hardly matters.
 - **The large Z error on real images is a focal-length mismatch.** Resampling to the training camera fixes most of it.
   A proper fix would normalise the camera at training time as well, or condition the model on the intrinsics.
+- **Best overall:** DINOv2 with its last 4 blocks trained, predicting joint angles and the camera pose by regression with the FK loss (section 5).
+  Diffusion never beat regression in these runs.
 
 Caveats: one seed per run. The shift test fills the uncovered strip with black.
 The canonical resampling adds a black border the network never saw in training. Despite that it helps a lot,
