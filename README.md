@@ -86,16 +86,13 @@ scripts/download_dream.sh ~/data/dream    # Panda subsets of DREAM, ~11 GB (need
 pytest
 ```
 
-The data is read from `~/data/dream` unless `data.root` says otherwise (see below).
+The data is read from `~/data/dream`. Elsewhere, add `data.root=<path>` to the training command.
 
 ### Train
 
 ```bash
 # the best model: DINOv2 (last 4 blocks trained), joint angles and camera pose, regression
 python -m posediff.train experiment=attention_frozen_dinov2_top4_kin_fk_window_reg
-
-# any config value can be overridden on the command line, for example the data location and the epochs
-python -m posediff.train experiment=attention_ft_diff data.root=/path/to/dream train.num_epochs=4
 
 # several seeds -> runs/<experiment>_seed1, _seed2
 python -m posediff.train -m experiment=attention_ft_diff train.seed=1,2
