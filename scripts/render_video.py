@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 
 from pathlib import Path
 from dataclasses import dataclass
+from matplotlib.ticker import MaxNLocator
 from matplotlib.animation import FFMpegWriter
 
 from posediff.models import PoseDiff
@@ -21,7 +22,7 @@ from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 
 # A clip of ground truth against prediction on a contiguous stretch of a (real) sequence, one row per view:
 #   image:    the network input with the true skeleton (white) and the predicted one (orange) drawn on it
-#   3D:       the same skeletons and the camera in 3D, the viewpoint swinging slowly so depth reads;
+#   3D:       the same skeletons and the camera in 3D, orthographic, head-on and isometric side by side;
 #             a depth error hides in the image, because a skeleton slid along the camera rays projects
 #             to the same pixels
 #   joints:   true and predicted joint angles over the clip, for a kinematic output
@@ -30,6 +31,13 @@ from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 TRUTH_COLOR      = '#10223a'
 PREDICTION_COLOR = '#ff7a1a'
 OVERLAY_TRUTH    = '#ffffff'
+
+# title, elevation, azimuth and zoom of the 3D panels: from behind the camera, then isometric from behind its
+# right shoulder; head-on, the depth axis points at the viewer and takes no room, so that panel zooms in
+SPACE_VIEWS = [
+    ('head-on, as the camera sees it', 0.0,   -90.0, 1.7),
+    ('isometric',                      35.26, -45.0, 1.1),
+]
 GRID_COLOR       = '#e4e4e4'
 TEXT_COLOR       = '#3d3d3d'
 
@@ -154,6 +162,64 @@ def camera_frustum(intrinsics: np.ndarray, image_size: tuple[int, int], depth: f
     return to_plot_frame(np.array(strip))
 
 
+def add_space_axes(
+    figure: plt.Figure,
+    cell,
+    view: View,
+    title: str,
+    elevation: float,
+    azimuth: float,
+    zoom: float,
+    num_samples: int
+) -> dict:
+    """An orthographic 3D panel with the camera's pyramid and empty skeleton lines to fill per frame"""
+    space_axes = figure.add_subplot(cell, projection='3d', proj_type='ortho')
+    space_axes.view_init(elev=elevation, azim=azimuth)
+
+    low, high = plot_limits(view)
+    space_axes.set_xlim(low[0], high[0])
+    space_axes.set_ylim(low[1], high[1])
+    space_axes.set_zlim(low[2], high[2])
+    space_axes.set_box_aspect(high - low, zoom=zoom)
+
+    space_axes.set_xlabel('x (m)', fontsize=8, color=TEXT_COLOR)
+    space_axes.set_ylabel('depth (m)', fontsize=8, color=TEXT_COLOR)
+    space_axes.set_zlabel('up (m)', fontsize=8, color=TEXT_COLOR)
+    space_axes.tick_params(colors=TEXT_COLOR, labelsize=7)
+    space_axes.xaxis.set_major_locator(MaxNLocator(4))
+    space_axes.set_title(title, fontsize=10, color=TEXT_COLOR)
+
+    for pane_axis in (space_axes.xaxis, space_axes.yaxis, space_axes.zaxis):
+        pane_axis.set_pane_color((1, 1, 1, 0))
+        pane_axis._axinfo['grid']['color'] = GRID_COLOR
+
+    # seen head-on the depth axis points at the viewer, so its ticks would pile up;
+    # the other view leaves height to the head-on one, so its labels stay clear of the next panel
+    if elevation == 0:
+        space_axes.set_yticks([])
+        space_axes.set_ylabel('')
+    else:
+        space_axes.set_zticklabels([])
+        space_axes.set_zlabel('')
+
+    intrinsics = view.dataset.intrinsics.numpy().astype(np.float64)
+    frustum = camera_frustum(intrinsics, view.dataset.image_size)
+    space_axes.plot(frustum[:, 0], frustum[:, 1], frustum[:, 2], color=TEXT_COLOR, linewidth=0.8)
+
+    sample_lines = [
+        space_axes.plot([], [], [], color=PREDICTION_COLOR, linewidth=1, alpha=0.25)[0]
+        for _ in range(num_samples - 1)
+    ]
+    truth_line, = space_axes.plot([], [], [], color=TRUTH_COLOR, linewidth=2.5, marker='o', markersize=3)
+    prediction_line, = space_axes.plot([], [], [], color=PREDICTION_COLOR, linewidth=2, marker='o', markersize=3)
+
+    return {
+        'truth':      truth_line,
+        'prediction': prediction_line,
+        'samples':    sample_lines,
+    }
+
+
 def style_axes(axes: plt.Axes):
     for spine in axes.spines.values():
         spine.set_color(GRID_COLOR)
@@ -172,17 +238,27 @@ def main(config: Config):
     num_frames = len(views[-1].ground_truth)
     num_rows = len(views)
 
-    figure = plt.figure(figsize=(12.8, 4.0 * num_rows if num_rows > 1 else 4.8), dpi=100)
-    grid = figure.add_gridspec(num_rows, 3, width_ratios=[1.2, 1.3, 1.0] if joint_view else [1.2, 1.3, 0.01])
+    figure = plt.figure(figsize=(16.0, 4.0 * num_rows if num_rows > 1 else 4.4), dpi=100)
+    grid = figure.add_gridspec(
+        num_rows,
+        4,
+        width_ratios=[1.2, 1.0, 1.0, 1.0] if joint_view else [1.2, 1.0, 1.0, 0.01],
+        left=0.01,
+        right=0.985,
+        top=0.93,
+        bottom=0.08,
+        wspace=0.25,
+        hspace=0.3
+    )
 
     artists = []
-    all_space_axes = []
     for row_index, view in enumerate(views):
         image_axes = figure.add_subplot(grid[row_index, 0])
         image_axes.set_axis_off()
         image_axes.set_title(view.title, fontsize=10, color=TEXT_COLOR)
 
         intrinsics = view.dataset.intrinsics.numpy().astype(np.float64)
+
         image_artist = image_axes.imshow(network_image(view.dataset, 0))
 
         sample_lines = [
@@ -192,56 +268,25 @@ def main(config: Config):
         truth_line, = image_axes.plot([], [], color=OVERLAY_TRUTH, linewidth=2.5, marker='o', markersize=3)
         prediction_line, = image_axes.plot([], [], color=PREDICTION_COLOR, linewidth=2, marker='o', markersize=3)
 
-        space_axes = figure.add_subplot(grid[row_index, 1], projection='3d')
-        low, high = plot_limits(view)
-        space_axes.set_xlim(low[0], high[0])
-        space_axes.set_ylim(low[1], high[1])
-        space_axes.set_zlim(low[2], high[2])
-        space_axes.set_box_aspect(high - low)
-        space_axes.set_xlabel('x (m)', fontsize=8, color=TEXT_COLOR)
-        space_axes.set_ylabel('depth (m)', fontsize=8, color=TEXT_COLOR)
-        space_axes.set_zlabel('up (m)', fontsize=8, color=TEXT_COLOR)
-        space_axes.tick_params(colors=TEXT_COLOR, labelsize=7)
-        space_axes.set_title('in 3D, camera at the pyramid', fontsize=10, color=TEXT_COLOR)
-
-        for pane_axis in (space_axes.xaxis, space_axes.yaxis, space_axes.zaxis):
-            pane_axis.set_pane_color((1, 1, 1, 0))
-            pane_axis._axinfo['grid']['color'] = GRID_COLOR
-
-        frustum = camera_frustum(intrinsics, view.dataset.image_size)
-        space_axes.plot(frustum[:, 0], frustum[:, 1], frustum[:, 2], color=TEXT_COLOR, linewidth=0.8)
-
-        space_sample_lines = [
-            space_axes.plot([], [], [], color=PREDICTION_COLOR, linewidth=1, alpha=0.25)[0]
-            for _ in range(config.num_samples - 1)
+        spaces = [
+            add_space_axes(figure, grid[row_index, column], view, title, elevation, azimuth, zoom, config.num_samples)
+            for column, (title, elevation, azimuth, zoom)
+            in enumerate(SPACE_VIEWS, start=1)
         ]
-        space_truth_line, = space_axes.plot([], [], [], color=TRUTH_COLOR, linewidth=2.5, marker='o', markersize=3)
-        space_prediction_line, = space_axes.plot(
-            [],
-            [],
-            [],
-            color=PREDICTION_COLOR,
-            linewidth=2,
-            marker='o',
-            markersize=3
-        )
-        all_space_axes.append(space_axes)
 
         artists.append({
-            'view':             view,
-            'intrinsics':       intrinsics,
-            'image':            image_artist,
-            'truth':            truth_line,
-            'prediction':       prediction_line,
-            'samples':          sample_lines,
-            'space_truth':      space_truth_line,
-            'space_prediction': space_prediction_line,
-            'space_samples':    space_sample_lines,
+            'view':       view,
+            'intrinsics': intrinsics,
+            'image':      image_artist,
+            'truth':      truth_line,
+            'prediction': prediction_line,
+            'samples':    sample_lines,
+            'spaces':     spaces,
         })
 
     cursors = []
     if joint_view is not None:
-        joint_grid = grid[:, 2].subgridspec(7, 1, hspace=0.15)
+        joint_grid = grid[:, 3].subgridspec(7, 1, hspace=0.15)
         frame_axis = np.arange(num_frames) / config.fps
 
         true_degrees = np.degrees(joint_view.joint_angles)  # num_frames, 7
@@ -271,8 +316,6 @@ def main(config: Config):
 
             cursors.append(joint_axes.axvline(0, color=TEXT_COLOR, linewidth=0.8, alpha=0.6))
 
-    figure.tight_layout()
-
     def draw_frame(frame_index: int):
         for row in artists:
             view = row['view']
@@ -290,21 +333,15 @@ def main(config: Config):
             truth = view.ground_truth[frame_index]  # num_keypoints, 3
             samples = view.prediction[frame_index]  # num_samples, num_keypoints, 3
 
-            row['space_truth'].set_data_3d(*to_plot_frame(truth).T)
-            row['space_prediction'].set_data_3d(*to_plot_frame(samples[0]).T)
-
-            sample_line_pairs = zip(row['samples'], row['space_samples'])
-            for sample_index, (sample_line, space_sample_line) in enumerate(sample_line_pairs):
-                sample_pixels = prediction_pixels[sample_index + 1]  # num_keypoints, 2
-                sample = samples[sample_index + 1]  # num_keypoints, 3
-
+            for sample_line, sample_pixels in zip(row['samples'], prediction_pixels[1:]):
                 sample_line.set_data(sample_pixels[:, 0], sample_pixels[:, 1])
-                space_sample_line.set_data_3d(*to_plot_frame(sample).T)
 
-        # from behind and above the camera, swinging 35 degrees either side every 12 seconds
-        azimuth = -90 + 35 * np.sin(2 * np.pi * frame_index / (12 * config.fps))
-        for space_axes in all_space_axes:
-            space_axes.view_init(elev=22, azim=azimuth)
+            for space in row['spaces']:
+                space['truth'].set_data_3d(*to_plot_frame(truth).T)
+                space['prediction'].set_data_3d(*to_plot_frame(samples[0]).T)
+
+                for space_sample_line, sample in zip(space['samples'], samples[1:]):
+                    space_sample_line.set_data_3d(*to_plot_frame(sample).T)
 
         for cursor in cursors:
             cursor.set_xdata([frame_index / config.fps])
