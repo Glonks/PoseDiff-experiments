@@ -53,7 +53,6 @@ def run_inference(
         with torch.autocast(model.device, dtype=torch.bfloat16, enabled=model.device == 'cuda'):
             features = model.features(image)
 
-        # sampling runs in fp32: the denoising loop is cheap and precision matters at the end
         vectors = model.sample_vectors(features.float(), num_samples, generator)  # batch_size, num_samples, target_dim
 
         results['vectors'].append(vectors.cpu().numpy())
@@ -73,7 +72,6 @@ def run_inference(
 
 
 def wrap_angle(angles: np.ndarray) -> np.ndarray:
-    """Into [-pi, pi)"""
     return (angles + np.pi) % (2 * np.pi) - np.pi
 
 
@@ -92,7 +90,6 @@ def kinematic_metrics(
         model.output.encode(torch.as_tensor(ground_truth).float(), torch.as_tensor(joint_angles).float())
     )
 
-    # angles a full turn apart give the same arm, so the error is taken modulo 2 pi
     angle_errors = np.degrees(np.abs(wrap_angle(predicted_angles.numpy() - joint_angles))).mean(axis=0)  # 7
 
     rotation_errors = rotation_angle(predicted_rotation, true_rotation)  # num_frames, radians

@@ -1,6 +1,6 @@
 # PoseDiff, re-examined
 
-A self-contained, careful re-implementation of
+A re-implementation of
 [PoseDiff](docs/PoseDiff_arXiv2509.24591v1.pdf) (arXiv 2509.24591), a conditional diffusion model that
 predicts 3D robot keypoints from a single RGB image, and a set of controlled experiments on where it
 fails.
@@ -15,18 +15,19 @@ synthetic training set and evaluates on the held-out synthetic test sets and the
 ![RealSense, as captured and resampled to the training camera](docs/videos/realsense_captured_vs_resampled.gif)
 
 The best model (DINOv2 with its last 4 blocks trained, predicting joint angles and the camera pose) on a real RealSense
-sequence. The predicted arm is in orange. As captured, it lines up with the real arm in the image but sits half a metre
-too close to the camera. Resampled to the training camera's focal length, it lands on the real arm.
+sequence. The predicted arm is in orange. As captured, it sits about half a metre too close to the camera: its sideways
+and vertical position is right, so it matches the real arm in the head-on view, but in the image the nearer arm is drawn
+too large and misses. Resampled to the training camera's focal length, it lands on the real arm in every view.
 Full results are in [docs/results.md](docs/results.md).
 
 ## Question 1: is depth (Z) ill-posed, or is it the global average pooling?
 
-Earlier experiments found X and Y well constrained and Z not. The robot's morphology is fixed, so
-depth should be recoverable from a single image with known intrinsics. Three explanations compete:
+Earlier experiments found X and Y well constrained, but not Z. The robot's morphology is fixed, so
+depth should be recoverable from a single image with known intrinsics. There are three possible explanations:
 
 1. **Geometry.** Depth is inherently less observable than image-plane position.
 2. **Representation.** Global average pooling of a frozen ImageNet ResNet discards the spatial layout
-   (apparent size, foreshortening) that carries the depth signal.
+   that carries the depth signal.
 3. **Cross-camera ambiguity.** Without intrinsics, the same image is consistent with a robot at
    different depths for different focal lengths.
 

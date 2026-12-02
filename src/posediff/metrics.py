@@ -1,8 +1,5 @@
 import numpy as np
 
-# All functions take metres: prediction and ground_truth are num_frames, num_keypoints, 3 camera-frame
-# keypoints, and intrinsics is the 3, 3 matrix of the image the network saw
-
 
 AUC_MAX_THRESHOLD = 0.1  # DREAM / PoseDiff AUC range: 0 to 100 mm
 
@@ -42,7 +39,7 @@ def ray_decomposition(prediction: np.ndarray, ground_truth: np.ndarray) -> tuple
 def optimal_ray_scale(prediction: np.ndarray, ground_truth: np.ndarray) -> np.ndarray:
     """Per-frame scale s minimizing ||s * prediction - ground_truth||"""
     # scaling about the camera centre leaves every projection unchanged, so this isolates the
-    # perspective ambiguity: a skeleton that is right in the image but at the wrong distance or size
+    # perspective ambiguity
     return (
         (prediction * ground_truth).sum(axis=(-1, -2)) /
         np.clip((prediction * prediction).sum(axis=(-1, -2)), 1e-12, None)
@@ -71,7 +68,7 @@ def evaluate(prediction: np.ndarray, ground_truth: np.ndarray, intrinsics: np.nd
 
     bone_errors = np.abs(bone_lengths(prediction) - bone_lengths(ground_truth))
 
-    # mean keypoint depth of prediction over ground truth, a global depth bias shows up here
+    # mean keypoint depth of prediction over ground truth
     depth_ratios = prediction[..., 2].mean(axis=-1) / ground_truth[..., 2].mean(axis=-1)
 
     return {

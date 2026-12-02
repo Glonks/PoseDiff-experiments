@@ -196,8 +196,11 @@ Orb shares RealSense's camera but does not improve. Its remaining error is the s
 The predicted arm is drawn over the image, and both arms are drawn head-on and isometric next to the camera.
 The joint angles are plotted alongside. It needs a model with joint-angle output.
 
-- `realsense_captured_vs_resampled.mp4`: the camera-window model, as captured and resampled. Head-on, the as-captured arm lines up with the real one.
-  The isometric view shows it about half a metre too close to the camera.
+- `realsense_captured_vs_resampled.mp4`: the camera-window model, as captured and resampled. As captured, the predicted arm's
+  sideways and vertical position in metres is about right, so it matches head-on. The isometric view shows it about half a metre
+  too close to the camera, and in the image that nearer arm projects too large and misses the real one.
+  The network assumes the training focal length: the arm looks bigger than it expects, so it puts it closer, and that keeps
+  its metric x and y about right (section 3).
 - `orb_best.mp4`: joints 1 to 5 follow the motion. Joint 6 follows it in part, and joint 7 stays flat while the real joint swings 80°.
 - `realsense_diffusion_samples.mp4`: DINOv2 joint-angle diffusion with 10 samples per frame. The samples spread mostly at the wrist, and they change from frame to frame.
 

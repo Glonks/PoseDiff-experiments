@@ -59,7 +59,6 @@ def test_ddpm_sampler_with_oracle_recovers_target():
     ddpm = DDPM(100)
     target = torch.randn(4, 21)
 
-    # the exact noise for a fixed target, so the reverse process must land on it
     def oracle(noisy_input, timesteps):
         return (
             (noisy_input - ddpm.sqrt_alphas_cumprod[timesteps][:, None] * target) /

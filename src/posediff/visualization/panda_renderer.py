@@ -5,9 +5,6 @@ import numpy as np
 from typing import Optional
 from dataclasses import dataclass
 
-# The Franka Panda of MuJoCo Menagerie (scripts/download_panda_model.sh). Its body frames are the link frames of
-# posediff.kinematics.PandaKinematics, so a pose (joint angles, base rotation and translation in the camera frame)
-# renders where its keypoints are.
 
 FINGER_OPENING = 0.03  # metres per finger, the clips do not track the gripper
 
@@ -21,8 +18,6 @@ class ViewCamera:
     position: np.ndarray  # 3: in the real camera's frame
     width:    int
     height:   int
-    # perspective with these intrinsics (fx, fy, cx, cy in pixels), or orthographic showing this many metres
-    # top to bottom
     intrinsics:   Optional[np.ndarray] = None
     ortho_height: Optional[float]      = None
 
@@ -63,7 +58,7 @@ class PandaRenderer:
             diffuse=[0.5, 0.5, 0.5]
         )
 
-        # tinted copy, keeping the model's light and dark parts apart
+        # tinted copy
         if color is not None:
             for material in spec.materials:
                 brightness = float(np.mean(material.rgba[:3]))
@@ -92,7 +87,6 @@ class PandaRenderer:
         self.data.qpos[7:9] = FINGER_OPENING
         mujoco.mj_kinematics(self.model, self.data)
 
-        # the robot stays at the world origin; the view camera moves into the robot's base frame instead
         camera_rotation = base_rotation.T @ view.rotation @ OPENCV_TO_MUJOCO
         camera_position = base_rotation.T @ (view.position - base_translation)
 
@@ -102,7 +96,6 @@ class PandaRenderer:
         self.model.cam_pos[self.camera_id] = camera_position
         self.model.cam_quat[self.camera_id] = camera_quaternion
 
-        # a perspective view renders a canvas centred on the principal point, then crops it to the image
         if view.ortho_height is not None:
             self.model.cam_projection[self.camera_id] = mujoco.mjtProjection.mjPROJ_ORTHOGRAPHIC
             self.model.cam_fovy[self.camera_id] = view.ortho_height

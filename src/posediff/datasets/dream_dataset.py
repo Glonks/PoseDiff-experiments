@@ -274,7 +274,6 @@ class DreamDataset(Dataset):
         image = TF.resize(image, [self.resized_height, self.resized_width], antialias=True)
         image = TF.to_dtype(image, torch.float32, scale=True)
 
-        # negative padding crops
         return F.pad(
             image,
             [

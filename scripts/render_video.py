@@ -28,8 +28,8 @@ from posediff.datasets.dream_dataset import IMAGENET_MEAN, IMAGENET_STD
 # A clip of the true arm against the predicted one on a contiguous stretch of a (real) sequence, one row per view:
 #   image:     the network input with the predicted arm drawn over the real one as an orange ghost
 #   head-on:   both arms seen orthographically along the camera's axis, as in the image
-#   isometric: both arms and the camera seen orthographically from behind its right shoulder; a depth error hides
-#              head-on, because an arm slid along the camera rays covers the same pixels, and shows here
+#   isometric: both arms and the camera seen orthographically from behind its right shoulder; an error in depth
+#              alone does not show head-on, which keeps only x and y in metres, and shows here
 #   joints:    true and predicted joint angles over the clip
 # With compare_captured, a first row shows the image as captured and the second resampled to the training camera.
 # The arm needs a kinematic output (joint angles and base pose) and the Panda model from

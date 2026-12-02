@@ -1,7 +1,7 @@
 [project]
 name = "posediff"
 version = "0.2.0"
-description = "A careful re-examination of PoseDiff (diffusion-based robot pose estimation) on DREAM"
+description = "A re-examination of PoseDiff (diffusion-based robot pose estimation) on DREAM"
 requires-python = ">=3.10"
 dependencies = [
   "torch>=2.4",

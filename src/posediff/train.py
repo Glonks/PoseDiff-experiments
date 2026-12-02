@@ -238,7 +238,6 @@ def main(config: Config, run_dir: Path):
 register_configs()
 
 
-# the resolved config is saved by Hydra in <run_dir>/.hydra/config.yaml
 @hydra.main(version_base='1.3', config_path='../../configs', config_name='train')
 def hydra_main(dict_config: DictConfig):
     config: Config = OmegaConf.to_object(dict_config)  # type: ignore

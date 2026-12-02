@@ -24,9 +24,6 @@ def build_pose_output(config: Config) -> KeypointOutput | KinematicOutput:
     return KeypointOutput(config.num_keypoints)
 
 
-# the regression head is the same network given a zero input at t = 0 and trained to output x0,
-# so diffusion and plain regression are compared on equal terms; both work on the standardized
-# vector of the pose output (keypoints, or joint angles and base pose)
 class PoseDiff(nn.Module):
     """Image features and timestep condition a FiLM U-Net that denoises a pose vector"""
 
