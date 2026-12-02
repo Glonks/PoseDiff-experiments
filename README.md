@@ -12,6 +12,13 @@ comparison against baselines that were trained on synthetic data and tested sim-
 PoseDiff trained on the real test distribution. This repository therefore trains only on DREAM's
 synthetic training set and evaluates on the held-out synthetic test sets and the four real sets.
 
+![RealSense, as captured and resampled to the training camera](docs/videos/realsense_captured_vs_resampled.gif)
+
+The best model (DINOv2 with its last 4 blocks trained, predicting joint angles and the camera pose) on a real RealSense
+sequence. The predicted arm is in orange. As captured, it lines up with the real arm in the image but sits half a metre
+too close to the camera. Resampled to the training camera's focal length, it lands on the real arm.
+Full results are in [docs/results.md](docs/results.md).
+
 ## Question 1: is depth (Z) ill-posed, or is it the global average pooling?
 
 Earlier experiments found X and Y well constrained and Z not. The robot's morphology is fixed, so
@@ -85,5 +92,9 @@ python -m posediff.evaluate --checkpoint runs/gap_frozen_diff/last.pt
 python -m posediff.evaluate --checkpoint runs/gap_ft_diff/last.pt --canonical-camera   # -> runs/<run>/eval_canonical
 python scripts/summarize.py [--eval-dir eval_canonical]
 python scripts/probe_position.py                               # -> docs/figures/
-scripts/run_queue.sh gap_frozen_diff gap_ft_diff ...          # train + evaluate several experiments in sequence
+scripts/run_queue.sh gap_frozen_diff gap_ft_diff@1 ...        # train + evaluate in sequence, @seed optional
+python scripts/summarize_seeds.py                             # mean ± std over seeds -> runs/summary_seeds.md
+uv pip install -e ".[render]" && scripts/download_panda_model.sh ~/assets
+python scripts/render_video.py --checkpoint runs/attention_frozen_dinov2_top4_kin_fk_window_reg/last.pt \
+    --output docs/videos/clip.mp4 --start-frame 3136 --compare-captured   # arm meshes, head-on and isometric
 ```
