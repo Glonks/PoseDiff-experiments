@@ -35,6 +35,7 @@ class ImageEncoder(nn.Module):
         backbone: str,
         pretrained: bool,
         freeze: bool,
+        trainable_blocks: int,
         pooling: str,
         image_size: tuple[int, int],
         num_keypoints: int,
@@ -58,6 +59,12 @@ class ImageEncoder(nn.Module):
 
         if freeze:
             self.trunk.requires_grad_(False)
+
+        if trainable_blocks:
+            if not (freeze and isinstance(self.trunk, DinoTrunk)):
+                raise ValueError('trainable_blocks needs a frozen DINO trunk')
+
+            self.trunk.unfreeze_last_blocks(trainable_blocks)
 
         with torch.no_grad():
             num_channels, grid_height, grid_width = self.trunk(torch.zeros(1, 3, *image_size)).shape[1:]

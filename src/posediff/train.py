@@ -40,9 +40,12 @@ def build_optimizer(model: PoseDiff, config: Config) -> torch.optim.Optimizer:
         if id(parameter) not in trunk_parameter_ids and parameter.requires_grad
     ]
 
+    # all of a fine-tuned trunk, or the unfrozen last blocks of a frozen one
+    trainable_trunk_parameters = [parameter for parameter in trunk_parameters if parameter.requires_grad]
+
     parameter_groups = [{'params': head_parameters, 'lr': config.train.learning_rate}]
-    if not config.encoder.freeze:
-        parameter_groups.append({'params': trunk_parameters, 'lr': config.train.backbone_learning_rate})
+    if trainable_trunk_parameters:
+        parameter_groups.append({'params': trainable_trunk_parameters, 'lr': config.train.backbone_learning_rate})
 
     return torch.optim.AdamW(parameter_groups, weight_decay=config.train.weight_decay)
 

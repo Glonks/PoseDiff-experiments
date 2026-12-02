@@ -29,6 +29,7 @@ class PoseDiff(nn.Module):
             config.encoder.backbone,
             config.encoder.pretrained,
             config.encoder.freeze,
+            config.encoder.trainable_blocks,
             config.encoder.pooling,
             (config.data.image_height, config.data.image_width),
             config.num_keypoints,

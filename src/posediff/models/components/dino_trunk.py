@@ -38,6 +38,12 @@ class DinoTrunk(nn.Module):
         self.patch_size = self.model.config.patch_size
         self.num_prefix_tokens = 1 + self.model.config.num_register_tokens
 
+    def unfreeze_last_blocks(self, num_blocks: int):
+        for block in self.model.encoder.layer[-num_blocks:]:
+            block.requires_grad_(True)
+
+        self.model.layernorm.requires_grad_(True)
+
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         height, width = image.shape[-2:]
         if height % self.patch_size or width % self.patch_size:

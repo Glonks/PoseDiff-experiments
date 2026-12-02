@@ -137,6 +137,20 @@ def test_dino_trunk_shapes(pooling: str):
     model.compute_loss(image, torch.randn(2, 7, 3)).backward()
 
 
+def test_dino_last_blocks_train_and_the_rest_stays_frozen():
+    config = Config(
+        data=DataConfig(image_height=56, image_width=84),
+        encoder=EncoderConfig(backbone='dinov2_vitb14_reg', pretrained=False, trainable_blocks=1)
+    )
+    model = PoseDiff(config, np.zeros(3), np.ones(3))
+    dino = model.encoder.trunk.model
+
+    model.compute_loss(torch.randn(2, 3, 56, 84), torch.randn(2, 7, 3)).backward()
+
+    assert all(parameter.grad is not None for parameter in dino.encoder.layer[-1].parameters())
+    assert all(parameter.grad is None for parameter in dino.embeddings.parameters())
+
+
 @pytest.mark.parametrize('experiment', EXPERIMENT_NAMES)
 def test_experiment_configs_compose(experiment: str):
     with initialize_config_dir(version_base='1.3', config_dir=str(CONFIG_DIR)):

@@ -63,6 +63,8 @@ class EncoderConfig:
     backbone:         str     = 'resnet50'  # torchvision resnet*, or dinov2_vit{s,b,l}14_reg
     pretrained:       bool    = True
     freeze:           bool    = True
+    # with freeze, still train the last N transformer blocks and the final norm (DINO trunks only)
+    trainable_blocks: int     = 0
     pooling:          Pooling = Pooling.gap
     flatten_channels: int     = 64
     attention_dim:    int     = 256
