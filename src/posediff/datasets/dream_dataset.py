@@ -37,7 +37,9 @@ class DreamDataset(Dataset):
         image_size: tuple[int, int] = (240, 320),
         color_jitter: float = 0.0,
         frame_indices: Optional[np.ndarray] = None,
-        target_intrinsics: Optional[np.ndarray] = None
+        target_intrinsics: Optional[np.ndarray] = None,
+        camera_window_probability: float = 0.0,
+        camera_window_max_zoom: float = 2.2
     ):
         super().__init__()
 
@@ -60,6 +62,9 @@ class DreamDataset(Dataset):
             if color_jitter > 0
             else None
         )
+
+        self.camera_window_probability = camera_window_probability
+        self.camera_window_max_zoom = camera_window_max_zoom
 
     def _setup_resampling(self, target_intrinsics: Optional[np.ndarray]):
         """Scale and offset that map raw pixels to network input pixels"""
@@ -221,6 +226,10 @@ class DreamDataset(Dataset):
         if self.color_jitter is not None:
             image = self.color_jitter(image)
 
+        # after the jitter, so the blacked-out border stays exactly black, as in a resampled real image
+        if np.random.rand() < self.camera_window_probability:
+            image = self._camera_window(image)
+
         image = TF.normalize(image, IMAGENET_MEAN, IMAGENET_STD)
 
         projections = (
@@ -236,6 +245,27 @@ class DreamDataset(Dataset):
             'intrinsics':   self.intrinsics,
             'frame_index':  frame_index,
         }
+
+    def _camera_window(self, image: torch.Tensor) -> torch.Tensor:
+        """Black out all but what a longer-focal-length camera at the same pose would see"""
+        # a real camera resampled into this camera covers a centred window of it, smaller by fx / fx_real
+        zoom = np.exp(np.random.uniform(0.0, np.log(self.camera_window_max_zoom)))
+
+        raw_width, raw_height = self.index.raw_size
+        half_width = raw_width * self.scale[0] / zoom / 2
+        half_height = raw_height * self.scale[1] / zoom / 2
+
+        # real principal points are off centre by a few percent of the image
+        center_x = float(self.intrinsics[0, 2]) + np.random.uniform(-0.03, 0.03) * raw_width * self.scale[0]
+        center_y = float(self.intrinsics[1, 2]) + np.random.uniform(-0.03, 0.03) * raw_height * self.scale[1]
+
+        left, right = max(0, round(center_x - half_width)), round(center_x + half_width)
+        top, bottom = max(0, round(center_y - half_height)), round(center_y + half_height)
+
+        windowed = torch.zeros_like(image)
+        windowed[:, top:bottom, left:right] = image[:, top:bottom, left:right]
+
+        return windowed
 
     def _resample(self, image: torch.Tensor) -> torch.Tensor:
         output_height, output_width = self.image_size

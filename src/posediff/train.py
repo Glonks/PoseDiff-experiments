@@ -151,7 +151,9 @@ def main(config: Config, run_dir: Path):
         config.keypoint_names,
         image_size,
         config.data.color_jitter,
-        train_indices
+        train_indices,
+        camera_window_probability=config.data.camera_window_probability,
+        camera_window_max_zoom=config.data.camera_window_max_zoom
     )
     val_dataset = DreamDataset(train_directory, config.keypoint_names, image_size, frame_indices=val_indices)
 

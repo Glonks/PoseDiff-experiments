@@ -50,17 +50,21 @@ TEST_SETS = [
 
 @dataclass
 class DataConfig:
-    root:             str           = '~/data/dream'
-    train_set:        str           = 'synthetic/panda_synth_train_dr'
-    test_sets:        list[str]     = field(default_factory=lambda: list(TEST_SETS))
+    root:                      str           = '~/data/dream'
+    train_set:                 str           = 'synthetic/panda_synth_train_dr'
+    test_sets:                 list[str]     = field(default_factory=lambda: list(TEST_SETS))
     # synthetic DR frames are independent renders, so a random hold-out is a valid validation set
-    val_fraction:     float         = 0.02
-    image_height:     int           = 240
-    image_width:      int           = 320
-    color_jitter:     float         = 0.2
-    target_norm:      TargetNorm    = TargetNorm.isotropic
-    num_workers:      int           = 10
-    max_train_frames: Optional[int] = None
+    val_fraction:              float         = 0.02
+    image_height:              int           = 240
+    image_width:               int           = 320
+    color_jitter:              float         = 0.2
+    # black out all but a centred window, as a narrower real camera resampled into the training camera
+    # (evaluate.py --canonical-camera) looks; zoom 2.2 covers fx up to 700 px against the training 320 px
+    camera_window_probability: float         = 0.0
+    camera_window_max_zoom:    float         = 2.2
+    target_norm:               TargetNorm    = TargetNorm.isotropic
+    num_workers:               int           = 10
+    max_train_frames:          Optional[int] = None
 
 
 @dataclass

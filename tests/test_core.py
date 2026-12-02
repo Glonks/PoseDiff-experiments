@@ -258,6 +258,30 @@ def test_resampling_keeps_projections_consistent(tmp_path: Path, target_focal: f
         assert white_fraction < 0.5 if target_focal == 160.0 else white_fraction == 1.0
 
 
+def test_camera_window_keeps_a_centred_window_and_the_labels(tmp_path: Path):
+    raw_intrinsics = np.array([
+        [320.0, 0.0, 320.0],
+        [0.0, 320.0, 240.0],
+        [0.0, 0.0, 1.0],
+    ])
+    keypoints = random_skeletons(num_frames=1)[0]
+    write_fake_capture(tmp_path, raw_intrinsics, keypoints)
+
+    keypoint_names = [f'keypoint_{index}' for index in range(7)]
+    plain_sample = DreamDataset(tmp_path, keypoint_names, (240, 320))[0]
+    windowed_sample = DreamDataset(tmp_path, keypoint_names, (240, 320), camera_window_probability=1.0)[0]
+
+    # the image is white, so the visible fraction is the window's area: between (1 / 2.2)^2 and 1
+    visible = windowed_sample['image'][0] > 0  # height, width
+    assert 1 / 2.2 ** 2 - 0.05 < visible.float().mean().item() < 1.0
+
+    # the window contains the principal point
+    assert visible[120, 160]
+
+    assert torch.equal(windowed_sample['keypoints'], plain_sample['keypoints'])
+    assert torch.equal(windowed_sample['intrinsics'], plain_sample['intrinsics'])
+
+
 # realsense frame 000000 of DREAM's panda-3cam_realsense: joint angles and camera-frame keypoints
 REAL_FRAME_JOINT_ANGLES = [0.020021, -0.963938, -0.067005, -2.798416, -0.047003, 1.928923, 0.913209]
 REAL_FRAME_KEYPOINTS = [
