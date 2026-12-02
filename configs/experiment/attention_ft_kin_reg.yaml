@@ -1,0 +1,14 @@
+# @package _global_
+# Fine-tuned backbone, per-keypoint attention pooling, same U-Net trained as a direct regressor,
+# predicting joint angles and base pose (keypoints by forward kinematics)
+defaults:
+  - override /encoder: attention
+  - override /head: regression
+
+name: attention_ft_kin_reg
+
+encoder:
+  freeze: false
+
+head:
+  output: kinematics

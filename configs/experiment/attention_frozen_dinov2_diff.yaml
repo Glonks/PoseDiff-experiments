@@ -1,0 +1,16 @@
+# @package _global_
+# Frozen DINOv2 ViT-B/14 with registers, per-keypoint attention pooling of its patch tokens, DDPM head
+defaults:
+  - override /encoder: attention
+  - override /head: diffusion
+
+name: attention_frozen_dinov2_diff
+
+data:
+  # multiples of the 14 px patch: 640 x 480 letterboxed to 17 x 23 patches
+  image_height: 238
+  image_width: 322
+
+encoder:
+  backbone: dinov2_vitb14_reg
+  freeze: true

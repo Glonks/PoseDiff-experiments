@@ -1,5 +1,7 @@
-./__pycache__/
+__pycache__/
 *.pyc
-
-.idea
-.git
+*.egg-info/
+.venv/
+.idea/
+runs/
+*.pt

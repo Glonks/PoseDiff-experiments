@@ -1,0 +1,10 @@
+# @package _global_
+# Fine-tuned backbone, global average pooling, DDPM head
+defaults:
+  - override /encoder: gap
+  - override /head: diffusion
+
+name: gap_ft_diff
+
+encoder:
+  freeze: false

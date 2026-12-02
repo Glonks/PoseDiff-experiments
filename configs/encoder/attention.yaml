@@ -1,0 +1,3 @@
+pooling: attention
+attention_dim: 256
+num_heads: 8

@@ -1,0 +1,10 @@
+# @package _global_
+# Fine-tuned backbone, per-keypoint attention pooling, DDPM head
+defaults:
+  - override /encoder: attention
+  - override /head: diffusion
+
+name: attention_ft_diff
+
+encoder:
+  freeze: false

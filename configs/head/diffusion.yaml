@@ -1,0 +1,3 @@
+kind: diffusion
+num_timesteps: 100
+noise_samples: 4

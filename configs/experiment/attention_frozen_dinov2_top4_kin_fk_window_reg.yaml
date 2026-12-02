@@ -1,0 +1,10 @@
+# @package _global_
+# attention_frozen_dinov2_top4_kin_fk_reg, trained on half its frames with the border blacked out the way
+# a real camera's image looks after resampling into the training camera (evaluate.py --canonical-camera)
+defaults:
+  - attention_frozen_dinov2_top4_kin_fk_reg
+
+name: attention_frozen_dinov2_top4_kin_fk_window_reg
+
+data:
+  camera_window_probability: 0.5

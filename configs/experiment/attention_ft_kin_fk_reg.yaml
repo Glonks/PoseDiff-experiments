@@ -1,0 +1,15 @@
+# @package _global_
+# attention_ft_kin_reg with a keypoint loss through forward kinematics, so each joint is weighted
+# by how far it moves the arm
+defaults:
+  - override /encoder: attention
+  - override /head: regression
+
+name: attention_ft_kin_fk_reg
+
+encoder:
+  freeze: false
+
+head:
+  output: kinematics
+  keypoint_loss_weight: 1.0

@@ -1,0 +1,15 @@
+# @package _global_
+# attention_ft_kin_diff with a keypoint loss through forward kinematics, so each joint is weighted
+# by how far it moves the arm
+defaults:
+  - override /encoder: attention
+  - override /head: diffusion
+
+name: attention_ft_kin_fk_diff
+
+encoder:
+  freeze: false
+
+head:
+  output: kinematics
+  keypoint_loss_weight: 1.0

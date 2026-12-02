@@ -1,0 +1,22 @@
+# @package _global_
+# DINOv2 ViT-B/14 with registers, frozen except its last 4 of 12 blocks, per-keypoint attention pooling,
+# regression head predicting joint angles and base pose with a keypoint loss through forward kinematics
+defaults:
+  - override /encoder: attention
+  - override /head: regression
+
+name: attention_frozen_dinov2_top4_kin_fk_reg
+
+data:
+  # multiples of the 14 px patch: 640 x 480 letterboxed to 17 x 23 patches
+  image_height: 238
+  image_width: 322
+
+encoder:
+  backbone: dinov2_vitb14_reg
+  freeze: true
+  trainable_blocks: 4
+
+head:
+  output: kinematics
+  keypoint_loss_weight: 1.0

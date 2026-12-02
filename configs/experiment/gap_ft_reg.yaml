@@ -1,0 +1,10 @@
+# @package _global_
+# Fine-tuned backbone, global average pooling, same U-Net trained as a direct regressor
+defaults:
+  - override /encoder: gap
+  - override /head: regression
+
+name: gap_ft_reg
+
+encoder:
+  freeze: false

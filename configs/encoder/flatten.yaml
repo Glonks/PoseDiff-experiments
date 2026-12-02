@@ -1,0 +1,2 @@
+pooling: flatten
+flatten_channels: 64

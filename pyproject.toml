@@ -1,0 +1,31 @@
+[project]
+name = "posediff"
+version = "0.2.0"
+description = "A re-examination of PoseDiff (diffusion-based robot pose estimation) on DREAM"
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.4",
+  "torchvision>=0.19",
+  "numpy",
+  "tyro",
+  "hydra-core>=1.3",
+  "transformers>=4.48",
+  "pillow",
+  "opencv-python-headless",
+  "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+# rendering the arm in scripts/render_video.py (Panda model from MuJoCo Menagerie, see scripts/download_panda_model.sh)
+render = ["mujoco>=3.2"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
